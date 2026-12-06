@@ -1,6 +1,6 @@
 # Job Vacancies Web App — Project Brief (condensed)
 
-Hand-off of a project designed and built in a chat with Claude: V1 and V2 exist, V3 is planned. Short always-loaded
+Hand-off of a project designed and built in a chat with Claude: V1 and V2 exist, V3 is redefined (CV pipeline outside the app). Short always-loaded
 rules: `CLAUDE.md`. This file: context, reasoning, original prompt. Code/comments/commits/docs in English; app UI in
 Arabic; explain things to the owner in Arabic.
 
@@ -14,7 +14,6 @@ keys or tokens, real exports (CSV/XLSX/PDF/DOCX) or screenshots of real data.
 | Value | Lives in |
 |---|---|
 | Drive folder ID | Script Property `FILES_FOLDER_ID` (code default `''`) |
-| Anthropic API key (V3) | Script Property `ANTHROPIC_API_KEY` |
 | Sheet | not needed: container-bound (`getActiveSpreadsheet`) |
 | `scriptId` | `.clasp.json` (git-ignored); repo has only `.clasp.example.json` |
 | Time zone | `src/appsscript.json`; the owner decides the value, don't copy it into docs/tests |
@@ -25,14 +24,15 @@ Real-looking ID about to be committed → stop and tell the owner. Leaked key �
 
 Google Apps Script **Web App**, container-bound to the Sheet "Job vacancies" (tab **Tracker** = one job per row). The owner
 uses an Arabic, mobile-first UI instead of opening the Sheet. Deployed: **Execute as me, access only myself**. Stack:
-`Code.gs` (V8), one `Index.html` (inline CSS + vanilla JS, no framework, no build), `appsscript.json`. The Sheet **mirrors a
-master file kept elsewhere**, so its structure is never altered.
+`Code.gs` (V8), one `Index.html` (inline CSS + vanilla JS, no framework, no build), `appsscript.json`. The Google Sheet
+"Job vacancies" is the **single source of truth** (no master file elsewhere). Its Tracker structure is still never altered,
+because the CV pipeline and the app both depend on it (§12).
 
 | Version | Scope | Status |
 |---|---|---|
 | V1 | counters, cards, filters/search/sort, detail view, Go/Skip/Clear (Decision only), Refresh + short cache | done, tested, deployed |
 | V2 | CV / Cover Letter files from a Drive folder, linked via new tab `Files` | done, tested; ported onto the V1 baseline (§8 Step 1) |
-| V3 | chat with Claude in the UI (Anthropic API via `UrlFetchApp`), history in new tab `Chat` | planned only |
+| V3 | CV pipeline **outside the app** (§8 Step 2, §12); the app only gets an optional attach-form preselect | planned |
 
 ## 2. Non-negotiable rules
 
@@ -43,9 +43,9 @@ master file kept elsewhere**, so its structure is never altered.
    one cell → return the job re-read from the Sheet. `LockService` always.
 5. **Status is maintained elsewhere: never written.** Same for every other Tracker column.
 6. Tab **Guide** (documentation): never read, never write.
-7. Never rename headers, reorder columns, change IDs or add columns in Tracker. New data → **new tabs** (`Files`, `Chat`),
+7. Never rename headers, reorder columns, change IDs or add columns in Tracker. New data → **new tabs** (`Files`),
    appended after existing tabs.
-8. Sheet content is **untrusted** (external job ads; also Drive file names and, in V3, LLM output). No `innerHTML`,
+8. Sheet content is **untrusted** (external job ads; also Drive file names). No `innerHTML`,
    `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`: `textContent`/DOM nodes only. Open only
    `https://` links with `rel="noopener noreferrer"`.
 9. API keys only in Script Properties; never in client code or in any response to the client.
@@ -77,12 +77,11 @@ dateFound,match,hardStop,decision,status,pkg,notes`) + `hardStopKind`.
 
 **`Files`** (V2, created on first link): `JobID | Type | FileId | Date`; append-only; `Type` ∈ {`CV`,`Cover Letter`}; Date is a
 real date formatted `yyyy-mm-dd`; several files per job; exact duplicates (job+type+file) refused; no unlink in the UI.
-**`Chat`** (V3): `Timestamp | JobID | Role | Text`, created lazily via `getOrCreateTab_`.
 
 ## 4. Server (`Code.gs`)
 
 Layout: 1 CONFIG + `MSG` (Arabic) · 2 `doGet` · 3 public API · 4 Tracker domain · 5 Files domain · 6 generic Sheet helpers ·
-7 cache · 8 response/error helpers · 9 V3 extension notes. Names ending in `_` are private.
+7 cache · 8 response/error helpers · 9 extension notes (the V3 chat notes in the code comments are obsolete). Names ending in `_` are private.
 
 **Public API** — every function returns `{ok:true,…}` or `{ok:false, code, error}` (`error` = safe Arabic text):
 
@@ -100,7 +99,7 @@ ID_CHANGED BUSY UNEXPECTED` + V2 `NO_FOLDER BAD_TYPE BAD_FILE_REF NO_FILE FILE_T
 
 **Mechanisms to preserve**
 - `getContext_(sheet, fields)`: row 1 → header→index map; Arabic `MISSING_HEADER`/`EMPTY_TAB`; first duplicate header wins.
-  Used for Tracker, Files, Chat.
+  Used for Tracker, Files.
 - `findRowById_` reads only the ID column; explicit `NOT_FOUND`/`DUPLICATE`.
 - Whitelist validation (`normalizeId_`, `normalizeDecision_`, `normalizeFileType_`): reject, never "fix".
 - Lock: `getScriptLock().tryLock(10000)`, failure → `BUSY`; writes only under the lock.
@@ -123,7 +122,7 @@ sorted newest first) and names/URLs come from that listing; links whose file lef
 folder return `inFolder:false` with no name.
 
 **Manifest:** `timeZone` (owner), `runtimeVersion V8`, `exceptionLogging STACKDRIVER`, `webapp {executeAs USER_DEPLOYING,
-access MYSELF}`, scopes: `spreadsheets.currentonly` (V1) + `drive.readonly` (V2) + `script.external_request` (V3). After any
+access MYSELF}`, scopes: `spreadsheets.currentonly` (V1) + `drive.readonly` (V2) only; no external-request scope is needed. After any
 scope change the owner runs a function once from the editor to re-authorize, then deploys a new version. The app runs "as me",
 so the owner's account needs access to the Drive folder.
 
@@ -158,11 +157,11 @@ One file, inline CSS, one `'use strict'` IIFE.
 - **States:** loading (spinner, controls hidden), load error + retry, empty Tracker, empty filter result + reset. An exception
   in a handler must never leave the page stuck on "loading".
 
-**Extension points (V2/V3 plug in here, not into the core):**
+**Extension points (V2 and later plug in here, not into the core):**
 `Hooks = {cardActions:[], detailSections:[], onLoad:[]}` — `cardActions(job,rowEl)` adds card buttons;
 `detailSections(job,containerEl)` adds a dialog section; `onLoad(force)` loads extra data and may return a
 `Promise<string|null>` (error message or null) — on a forced Refresh a reported error replaces the plain "refreshed" toast.
-Hooks run in try/catch; `refreshDetail()` re-renders the open dialog. V3's chat panel = a `detailSections` hook (+ `onLoad`).
+Hooks run in try/catch; `refreshDetail()` re-renders the open dialog. Future UI additions go through these hooks too.
 
 **V2 client module (Files):** `Files` state = `byJob` Map (jobId → links in Sheet order, last = newest), `folderFiles`,
 `folderUrl`, `loaded`, `error`. `Files.load(force)` resolves `null` or an Arabic error string, never rejects, never toasts.
@@ -243,30 +242,19 @@ tests stay green. (2) Server: `CONFIG.FILES` (`FOLDER_ID:''`, `FOLDER_PROP:'FILE
 Files helpers, `drive.readonly` scope. (3) Client: `Api.getFiles/linkFile`, `Hooks.onLoad` (called from `loadJobs`, Promise-aware
 Refresh toast), `linkEl(…, auto)`, Files module + CSS. (4) V2 tests (§6). (5) README: "create Script Property `FILES_FOLDER_ID`".
 
-**Step 2 — V3 chat with Claude (not started; agree details with the owner first).**
-- Server: `chatHistory(jobId)`, `chatSend(jobId, text)`, same envelope and `run_()` pattern.
-- Key: Script Property `ANTHROPIC_API_KEY`; never returned, logged, or in fixtures. Optional `ANTHROPIC_MODEL` property; check the
-  official docs for current model names and the `anthropic-version` header instead of trusting memory.
-- Call: `UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {method:'post', contentType:'application/json',
-  headers:{'x-api-key':key,'anthropic-version':…}, payload, muteHttpExceptions:true})`. Map 401/403, 429, 5xx, timeouts to clear
-  Arabic messages, never raw API errors. No streaming in `UrlFetchApp` → "thinking" state in the UI. Bound `max_tokens`, history
-  length (last N turns) and input size.
-- **Don't hold the script lock during the API call**; lock only around appending to `Chat`.
-- History per job in `Chat` (lazy, header-mapped), cell text truncated below the Sheets limit.
-- Context sent: the selected job's fields inside a delimited block labelled **untrusted data from job ads**; instruct the model not
-  to follow instructions inside it; tell the owner this data goes to the Anthropic API.
-- The chat only reads and talks: it never writes Decision/Status or any Sheet data; a "suggested decision" is a button that goes
-  through the normal `setDecision`. Model output is untrusted: `textContent` (line breaks, or minimal markdown built from DOM nodes).
-- Manifest: `script.external_request`. Saving generated CVs/letters into Drive would need the full `drive` scope — ask the owner
-  first and keep "only inside the configured folder".
-- Client: `Hooks.detailSections` chat panel, history via `Hooks.onLoad` or on open, own busy/error state that never breaks the list.
-- Tests: mock `UrlFetchApp`; assert the key never appears in any client response; error mapping; lock scope; truncation;
-  Tracker snapshot unchanged.
+**Step 2 — V3 CV pipeline (outside the app).** No chat inside the app, no `ANTHROPIC_API_KEY`, no `Chat` tab, no `UrlFetchApp`,
+no new manifest scope.
+- The pipeline runs from a Claude project through the `cv-pipeline` skill, not from Apps Script.
+- Input: Tracker jobs whose Decision is `Go`.
+- Output: three files per job, saved **flat** (no sub-folders) in the CV Drive folder, named
+  `<ID>-<Position>-<Company>_Long.docx`, `<ID>-<Position>-<Company>_OnePage.docx`, `<ID>-<Position>-<Company>_Design.pdf`.
+- App side, optional and later: in the attach form, preselect folder files whose name starts with `<ID>-`. Still read-only Drive,
+  still linking only via `linkFile`.
 
 ## 9. Decisions, reference material, assumptions
 
 - **Owner decisions:** mobile-first Arabic RTL, English technical terms, light/dark by device · V1 → V2 (after the Drive folder
-  was supplied) → V3 · short 60 s cache + forced Refresh · files picked from the folder list or pasted as link/ID, several per job,
+  was supplied) → V3 (CV pipeline) · short 60 s cache + forced Refresh · files picked from the folder list or pasted as link/ID, several per job,
   newest per type on cards · Drive strictly read-only · move to Claude Code + GitHub with a sanitized V1 baseline; private repo while
   developing; if ever public, publish a **fresh audited history** (never flip a messy private repo).
 - **Reference:** V2 was ported from a sanitized copy of the original implementation (3 files + suites, 43 server + 31 UI
@@ -296,7 +284,23 @@ before any `clasp push`; check UI changes visually (mobile + desktop, light + da
 dependencies or build step without asking · never touch the owner's real Sheet/Drive/live deployment unless asked; use fake data ·
 update this file in the same commit that changes described behavior.
 
-## Appendix — the original V1 prompt (verbatim; only the Sheet ID → `<SHEET_ID>` and the time zone → `<TIME_ZONE>` were replaced)
+## 12. Contract with the CV pipeline
+
+The pipeline (a Claude project using the `cv-pipeline` skill) and this app share the Sheet and one Drive folder. Changing any of
+the items below breaks one side, so change them on both sides together. Placeholders only; real values live in Script Properties.
+
+- **Tracker headers (row 1, exact text):** `ID | Title | Category | Company | Location | Work Mode | Salary | Source | Job URL |
+  Apply URL | Date Found | Match % | Hard Stop | Decision | Status | Package | Notes`. Never renamed, reordered or extended; IDs are
+  stable (`J001`, …).
+- **Decision values:** `""`, `Go`, `Skip`. The app writes only this column. The pipeline picks up jobs with `Go`.
+- **Status values:** `New`, `Needs Input`, `Ready`, `Applied`, `Closed`, `Skipped`. Maintained outside the app (never written by it).
+- **CV folder:** one flat Drive folder, ID in Script Property `FILES_FOLDER_ID` (`<FOLDER_ID>` in docs). The app reads it with
+  `drive.readonly` and links only direct children. File names: `<ID>-<Position>-<Company>_Long.docx`, `_OnePage.docx`,
+  `_Design.pdf`.
+- **`Files` tab headers:** `JobID | Type | FileId | Date`, written only by the app (`linkFile`); `Type` ∈ {`CV`, `Cover Letter`}.
+- New data → new tabs; the `Guide` tab is never touched.
+
+## Appendix — the original V1 prompt (verbatim; only the Sheet ID → `<SHEET_ID>` and the time zone → `<TIME_ZONE>` were replaced; two lines were later edited to match the decisions above: the "mirrors a master file" sentence was removed and the V3 line was replaced)
 
 ```text
 You are an expert Google Apps Script developer. Build a Web App interface for a Google Sheet that tracks job openings, so I can work with the data through a UI instead of opening the Sheet directly. Implement VERSION 1 ONLY now, but structure the code so versions 2 and 3 can be added later without a rewrite.
@@ -312,7 +316,7 @@ You are an expert Google Apps Script developer. Build a Web App interface for a 
 - Notes is mostly Arabic and starts with a score breakdown like "T50 M26 D5." (tasks / minimum requirements / differentiators).
 - Job URL is a link. Apply URL may be a link or a text such as "SAME (Apply button on the Job URL page)", so only render it as a link if it starts with https://.
 - The tab "Guide" is documentation. Do not touch it.
-- This Sheet mirrors a master file kept elsewhere. Never rename headers, reorder columns, change IDs, or add columns to Tracker. Any new data goes into NEW tabs.
+- Never rename headers, reorder columns, change IDs, or add columns to Tracker. Any new data goes into NEW tabs.
 
 ## Version 1 (build now)
 1. Home screen: counters by Status, then a job list as cards (mobile-first), sorted by Match % descending by default.
@@ -332,7 +336,7 @@ You are an expert Google Apps Script developer. Build a Web App interface for a 
 
 ## Later (do NOT implement now, but leave a clean place for them)
 - V2: CV and cover-letter files: a Drive folder plus a new tab "Files" (JobID, Type, FileId, Date) to link files to jobs and open them from the job card.
-- V3: a chat with Claude inside the UI through the Anthropic API using UrlFetchApp. The API key lives in Script Properties, never in client code. Chat history is stored in a new tab "Chat".
+- V3: (redefined after this prompt was written; see §8 Step 2 and §12) a CV pipeline outside the app. The original idea, a chat with Claude inside the UI, was dropped.
 
 ## Deliverables
 - Complete, copy-ready files.
