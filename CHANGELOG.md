@@ -1,6 +1,19 @@
 # Changelog
 
-## [Unreleased] — V2: CV / Cover Letter files
+## [Unreleased] — UI language: English, left-to-right
+
+### Changed
+- All UI text is English (labels, buttons, toasts, empty and error states) and the page is `lang="en" dir="ltr"`.
+- Server messages (`MSG` in `Code.gs`) and `APP_TITLE` are English; the error codes are unchanged.
+- Notes use `dir="auto"`, so Arabic notes still read right-to-left. Arabic company names, file names and search keep
+  working (`<bdi>` isolation and the Arabic-normalized search are unchanged).
+- Tests: UI strings are asserted in English, the Arabic fixtures stay as Sheet data, and two checks were added
+  (LTR layout, Notes direction).
+
+### Upgrade notes
+- UI-only change: no new scopes, no Script Properties, no Sheet changes. `clasp push` and a new deployment version are enough.
+
+## V2 — CV / Cover Letter files (UI text below is as shipped: Arabic)
 
 ### Added
 - Link CV and cover-letter files from one Drive folder to jobs. Links are stored in a new tab `Files`

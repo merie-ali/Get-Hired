@@ -1,6 +1,6 @@
 # Job Vacancies Web App
 
-A Google Apps Script web app, container-bound to a Google Sheet, that gives an Arabic, RTL, mobile-first UI over a
+A Google Apps Script web app, container-bound to a Google Sheet, that gives an English, left-to-right, mobile-first UI over a
 job-tracking Sheet: Status counters, filters and search, job cards, a detail view, Go / Skip decisions and (V2) CV /
 Cover Letter files from a Drive folder. No framework, no build step.
 
@@ -35,7 +35,7 @@ Cover Letter files from a Drive folder. No framework, no build step.
    `clasp deploy -i <DEPLOYMENT_ID> -d "vX.Y"`.
 
 **Linking a file:** put the CV / cover letter directly in the folder (not in a sub-folder, not as a shortcut), press
-Refresh in the app, open the job → «الملفات» → pick the type and the file (or paste its Drive link) → «ربط الملف بالوظيفة».
+Refresh in the app, open the job → “Files” → pick the type and the file (or paste its Drive link) → “Link file to job”.
 
 ## Tests
 ```bash

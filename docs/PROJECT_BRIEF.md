@@ -2,7 +2,7 @@
 
 Hand-off of a project designed and built in a chat with Claude: V1 and V2 exist, V3 is redefined (CV pipeline outside the app). Short always-loaded
 rules: `CLAUDE.md`. This file: context, reasoning, original prompt. Code/comments/commits/docs in English; app UI in
-Arabic; explain things to the owner in Arabic.
+English, left-to-right (it was Arabic RTL in V1/V2; changed afterwards, see `CHANGELOG.md`); explain things to the owner in Arabic.
 
 ## 0. Privacy — overrides everything
 
@@ -23,7 +23,7 @@ Real-looking ID about to be committed → stop and tell the owner. Leaked key �
 ## 1. The project
 
 Google Apps Script **Web App**, container-bound to the Sheet "Job vacancies" (tab **Tracker** = one job per row). The owner
-uses an Arabic, mobile-first UI instead of opening the Sheet. Deployed: **Execute as me, access only myself**. Stack:
+uses an English, left-to-right, mobile-first UI instead of opening the Sheet. Deployed: **Execute as me, access only myself**. Stack:
 `Code.gs` (V8), one `Index.html` (inline CSS + vanilla JS, no framework, no build), `appsscript.json`. The Google Sheet
 "Job vacancies" is the **single source of truth** (no master file elsewhere). Its Tracker structure is still never altered,
 because the CV pipeline and the app both depend on it (§12).
@@ -49,7 +49,8 @@ because the CV pipeline and the app both depend on it (§12).
    `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`: `textContent`/DOM nodes only. Open only
    `https://` links with `rel="noopener noreferrer"`.
 9. API keys only in Script Properties; never in client code or in any response to the client.
-10. Arabic RTL, responsive (mobile-first), light/dark following the device; technical terms and Sheet values stay English.
+10. English UI text, left-to-right, responsive (mobile-first), light/dark following the device. Sheet values are shown as
+    written: Arabic text (company names, Notes, file names) keeps its own direction through `<bdi>` / `dir="auto"`.
 11. Ambiguity → **choose the simplest option, don't ask** (owner's standing instruction).
 12. Server reads with `getDisplayValues()` (no `Date` objects reach the client); Match % parsed to a number.
 
@@ -68,7 +69,7 @@ because the CV pipeline and the app both depend on it (§12).
 | Match % | `"85"`, `"85%"`, `"85,5"` → number, else `null` (shows `—`, sorts last, fails any min-Match filter > 0) |
 | Hard Stop | empty = none; starts with `To confirm:` (case-insens.) = a **question**, not an exclusion (`hardStopKind='confirm'`, blue badge); else possible exclusion (`'stop'`, red badge) |
 | Decision | `""`/`Go`/`Skip`; the only writable column |
-| Status | New, Needs Input, Ready, Applied, Closed, Skipped; read-only; unknown values still get a counter, empty → "— بدون —"; `Needs Input` = yellow badge |
+| Status | New, Needs Input, Ready, Applied, Closed, Skipped; read-only; unknown values still get a counter, empty → "— None —"; `Needs Input` = yellow badge |
 | Package | free text, read-only |
 | Notes | mostly Arabic, multi-line; starts with score like `T50 M26 D5.` (**T**asks / **M**inimum requirements / **D**ifferentiators); shown in full, unchanged, plus score chips |
 
@@ -80,10 +81,10 @@ real date formatted `yyyy-mm-dd`; several files per job; exact duplicates (job+t
 
 ## 4. Server (`Code.gs`)
 
-Layout: 1 CONFIG + `MSG` (Arabic) · 2 `doGet` · 3 public API · 4 Tracker domain · 5 Files domain · 6 generic Sheet helpers ·
+Layout: 1 CONFIG + `MSG` (English) · 2 `doGet` · 3 public API · 4 Tracker domain · 5 Files domain · 6 generic Sheet helpers ·
 7 cache · 8 response/error helpers · 9 extension notes (the V3 chat notes in the code comments are obsolete). Names ending in `_` are private.
 
-**Public API** — every function returns `{ok:true,…}` or `{ok:false, code, error}` (`error` = safe Arabic text):
+**Public API** — every function returns `{ok:true,…}` or `{ok:false, code, error}` (`error` = safe English text):
 
 | Function | Returns | Notes |
 |---|---|---|
@@ -98,7 +99,7 @@ generic message (no internals leak). Codes: `NO_SS NO_TRACKER EMPTY_TAB MISSING_
 ID_CHANGED BUSY UNEXPECTED` + V2 `NO_FOLDER BAD_TYPE BAD_FILE_REF NO_FILE FILE_TRASHED SHORTCUT NOT_IN_FOLDER DUP_LINK`.
 
 **Mechanisms to preserve**
-- `getContext_(sheet, fields)`: row 1 → header→index map; Arabic `MISSING_HEADER`/`EMPTY_TAB`; first duplicate header wins.
+- `getContext_(sheet, fields)`: row 1 → header→index map; `MISSING_HEADER`/`EMPTY_TAB` (English, naming the tab); first duplicate header wins.
   Used for Tracker, Files.
 - `findRowById_` reads only the ID column; explicit `NOT_FOUND`/`DUPLICATE`.
 - Whitelist validation (`normalizeId_`, `normalizeDecision_`, `normalizeFileType_`): reject, never "fix".
@@ -131,28 +132,28 @@ so the owner's account needs access to the Drive folder.
 One file, inline CSS, one `'use strict'` IIFE.
 - `state = {jobs, byId, loaded, loading, fetchedAt, cached, filters, sort, saving:Set, openId}`.
 - `Api`: the only `google.script.run` caller; promise wrapper that **always resolves** `{ok,…}` (transport failure or malformed
-  response → Arabic error).
+  response → English error).
 - `h(tag,{cls,text,auto,attrs,on},kids)` builds DOM with `textContent` only; `auto:true` wraps text in `<bdi>`.
   `safeHttpsUrl` (https only, no whitespace, `new URL`); `linkEl` adds `target=_blank rel="noopener noreferrer"
   referrerpolicy=no-referrer`.
 - **Home:** Status counters (All first; click toggles the Status filter and syncs the select; `Needs Input` highlighted) →
   filter panel (collapsed on mobile, open on desktop; badge counts active filters; reset button) → sort → count line
-  (`عرض N من M وظيفة`) → cards grid (1/2/3 columns).
+  (`Showing N of M jobs`) → cards grid (1/2/3 columns).
 - **Filters** (client-side): Status, Category, Work Mode, Decision (all/none/Go/Skip), Hard Stop (all/yes/no), min Match %,
   search. **Search:** lower-case + Arabic normalization (strip diacritics/tatweel, `أإآ`→`ا`, `ى`→`ي`); split on spaces; **all
   tokens** must appear in `Title + Company + Notes`. **Sort:** Match % desc (default)/asc, Date Found desc/asc; null/empty always
   last; tie-breakers: the other key, then ID numerically.
 - **Card:** title (opens detail), company, chips (Location, Work Mode, Salary), Match % + bar, badges (red Hard Stop / blue To
-  confirm / Status, yellow for Needs Input), buttons "فتح الوظيفة" (primary; disabled with hint without a valid https Job URL),
-  "تقديم" (only if Apply URL is https), "تفاصيل", Decision segmented Go/Skip/Clear (Clear disabled when empty).
+  confirm / Status, yellow for Needs Input), buttons "Open job" (primary; disabled with hint without a valid https Job URL),
+  "Apply" (only if Apply URL is https), "Details", Decision segmented Go/Skip/Clear (Clear disabled when empty).
 - **Detail:** `<dialog>` (full-screen on phones, centered on desktop; Esc, ✕, backdrop-click on desktop). All 16 fields (ID…
-  Package) as `dt/dd`, valid URLs as links, Hard Stop callout (red "استبعاد محتمل (Hard Stop)" / blue "سؤال بانتظار تأكيدك —
-  ليس استبعاداً"), score chips, full multi-line Notes (RTL block; leading `T50 M26 D5.` isolated LTR), Decision buttons, and an
+  Package) as `dt/dd`, valid URLs as links, Hard Stop callout (red "Possible exclusion (Hard Stop)" / blue "Question awaiting your
+  confirmation — not an exclusion"), score chips, full multi-line Notes (`dir="auto"`: Arabic notes render RTL, English LTR; leading `T50 M26 D5.` isolated LTR), Decision buttons, and an
   `.ext` container for extensions. The toast moves into the open dialog so it stays above the modal.
 - **Decision flow:** ignore if unchanged; if a save/refresh is running → "please wait"; mark saving (card `.busy`, buttons
-  disabled); call `setDecision`; **update the UI only from the returned job**; on error show the Arabic message and change
+  disabled); call `setDecision`; **update the UI only from the returned job**; on error show the server message and change
   nothing; restore focus via `data-fk`.
-- **Refresh:** `getJobs(true)`, spinning disabled button, "آخر قراءة من الملف: HH:MM (من الذاكرة المؤقتة)" line, toast on
+- **Refresh:** `getJobs(true)`, spinning disabled button, "Last read from the sheet: HH:MM (cached)" line, toast on
   success; a failed refresh keeps the old list + error toast; blocked while a save is in flight.
 - **States:** loading (spinner, controls hidden), load error + retry, empty Tracker, empty filter result + reset. An exception
   in a handler must never leave the page stuck on "loading".
@@ -164,20 +165,21 @@ One file, inline CSS, one `'use strict'` IIFE.
 Hooks run in try/catch; `refreshDetail()` re-renders the open dialog. Future UI additions go through these hooks too.
 
 **V2 client module (Files):** `Files` state = `byJob` Map (jobId → links in Sheet order, last = newest), `folderFiles`,
-`folderUrl`, `loaded`, `error`. `Files.load(force)` resolves `null` or an Arabic error string, never rejects, never toasts.
+`folderUrl`, `loaded`, `error`. `Files.load(force)` resolves `null` or an error string, never rejects, never toasts.
 First-load failure → jobs still work; the Files section shows the error + Retry; a later failed refresh keeps the files on
-screen. Cards show `CV` / `Cover Letter` buttons only when linked, opening the **newest** of each type. Detail "الملفات":
+screen. Cards show `CV` / `Cover Letter` buttons only when linked, opening the **newest** of each type. Detail "Files":
 linked files newest first (type chip, name link, date, "outside folder" mark if `inFolder:false`) + attach form: Type select,
-select of the folder's files, `dir=ltr` input for a Drive link/ID, button "ربط الملف بالوظيفة", hint (add the file to the folder
+select of the folder's files, `dir=ltr` input for a Drive link/ID, button "Link file to job", hint (add the file to the folder
 in Drive, then Refresh), link to open the folder. **A pasted value wins over the dropdown** and is sent as typed; empty input →
 error toast, no call; button locked while saving (double-click = one request); form rebuilt empty after success. **Safe link:**
 use the server `url` only if `https` on a `*.google.com` host, else rebuild `https://drive.google.com/open?id=<validated id>`,
 else show the name unlinked. The "open folder" link is shown only under the same https + `*.google.com` rule. On phones the file row shows type + date first, name below.
 
 **Bugs found and fixed — keep them fixed**
-- Bidi: English text in RTL cards was left-aligned and `Match %` rendered as `% Match` → `<bdi>` isolation (`auto:true`,
-  `setBidiText` for dialog title/company), `<bdi dir="ltr">Match %</bdi>` in labels, `&lrm;` in sort `<option>`s, LTR isolation of
-  the Notes score lead.
+- Bidi (found while the UI was RTL): English text in RTL cards was left-aligned and `Match %` rendered as `% Match` → `<bdi>`
+  isolation (`auto:true`, `setBidiText` for dialog title/company), LTR isolation of the Notes score lead. The UI is LTR now, so
+  the label tricks (`<bdi dir="ltr">Match %</bdi>`, `&lrm;` in sort options) are gone, but the `<bdi>` isolation stays for Arabic
+  Sheet values, and Notes use `dir="auto"`.
 - Toast text: compute the message first, then append the job ID (a ternary/`+` precedence bug showed the wrong text).
 - Production gets the viewport meta from `doGet`; tests must inject it into a temp copy of the page.
 - On mobile the dialog is full-screen, so backdrop-click-to-close is desktop-only.
@@ -191,20 +193,20 @@ Two suites, fake data only (`Company 7`, `CV - Jane Doe.pdf`, a made-up city), i
   `SpreadsheetApp` (Tracker; a **Guide** tab behind a `Proxy` that counts any access; optional `Files` tab; `insertSheet`,
   `getNumSheets`; rich-text links), `CacheService` (rejects values > 100 KB), `LockService`, `PropertiesService`, `Session`,
   `Utilities`, `DriveApp` (folders, parents, trashed), `console`. Covers: header mapping (reordered/extra columns, missing
-  header → Arabic error); Match %/Hard Stop parsing; rich-text link fallback; whitelists (IDs, decisions, types, file refs);
+  header → English error); Match %/Hard Stop parsing; rich-text link fallback; whitelists (IDs, decisions, types, file refs);
   `setDecision` writes exactly one cell, survives re-sorting, re-checks the ID, handles `DUPLICATE`/`NOT_FOUND`/`ID_CHANGED`,
   never touches other columns or Guide, clears the cache even on failure; `BUSY`; lock always released; cache (chunking over
   100 KB, emoji pairs intact, expiry, force, invalidation); no internals leaked; V2: `getFiles` never creates the tab, `linkFile`
   happy path, every refusal leaves the spreadsheet unchanged, Tracker snapshot equality, 300-file cap, Script Property
   override, Drive down ≠ V1 broken, shortcuts refused and (like trashed files) kept out of the picker — the Drive mock
   returns both from `folder.getFiles()` on purpose. *Gotcha:* arrays from the `vm` realm fail `deepStrictEqual` → compare via `JSON.stringify`.
-- **UI** (`node tests/ui.test.js src/Index.html tests/screens`, ~32 tests): headless Chrome via Playwright with a **stubbed
+- **UI** (`node tests/ui.test.js src/Index.html tests/screens`, ~33 tests): headless Chrome via Playwright with a **stubbed
   `google.script.run`** (`addInitScript` Proxy supporting `withSuccessHandler/withFailureHandler`; answers from `window.__srv`
   with switches `failNext`, `failIds`, `failFilesNext`, `failLink`, `delay`; logs every call in `window.__calls`). Covers:
   loading → cards; counters and default sort; XSS payloads never become markup; https-only links with `rel`; badges; every
   filter + combinations + Arabic search + reset; all sorts; empty states; Go/Skip/Clear call only `setDecision(id,value)` and
   update from the returned job; busy lock and failed-save toast; detail view (16 fields, Notes, chips, callouts, closing);
-  Refresh forces a re-read; load error + Retry; mobile layout (no overflow, RTL, 44 px, filter toggle); no HTML-string APIs in
+  Refresh forces a re-read; load error + Retry; mobile layout (no overflow, `lang=en dir=ltr`, title left of Refresh, 44 px, filter toggle); Notes direction follows the text (Arabic RTL, English LTR); no HTML-string APIs in
   the source; V2: files load once with jobs, newest-per-type buttons, Files section, linking, pasted link wins, empty input,
   refusals, double-click guard, hostile file names/URLs, folder-link host check, Files failure ≠ jobs broken (+ Retry), Refresh re-reads files, mobile.
   Screenshots (mobile/desktop × light/dark) go to the git-ignored `tests/screens/` and are reviewed by eye.
@@ -253,7 +255,7 @@ no new manifest scope.
 
 ## 9. Decisions, reference material, assumptions
 
-- **Owner decisions:** mobile-first Arabic RTL, English technical terms, light/dark by device · V1 → V2 (after the Drive folder
+- **Owner decisions:** mobile-first, light/dark by device, UI language Arabic RTL at first and **English LTR since the language change** · V1 → V2 (after the Drive folder
   was supplied) → V3 (CV pipeline) · short 60 s cache + forced Refresh · files picked from the folder list or pasted as link/ID, several per job,
   newest per type on cards · Drive strictly read-only · move to Claude Code + GitHub with a sanitized V1 baseline; private repo while
   developing; if ever public, publish a **fresh audited history** (never flip a messy private repo).
@@ -329,10 +331,10 @@ You are an expert Google Apps Script developer. Build a Web App interface for a 
 ## Technical and security requirements
 - Files: Code.gs, Index.html (HtmlService; CSS and JS may be inlined or included) and appsscript.json (timeZone <TIME_ZONE>, minimal OAuth scopes).
 - Deploy as Web App: Execute as me, access only myself.
-- Arabic RTL UI, responsive, readable font, light/dark following the device. Technical terms and field values stay in English.
+- Arabic RTL UI, responsive, readable font, light/dark following the device. Technical terms and field values stay in English. *(Original wording; superseded: the UI is now English LTR.)*
 - Sheet content is untrusted (it comes from external job ads): never inject it with innerHTML; use textContent; open only https:// links with rel="noopener noreferrer".
 - Map columns by header name read from row 1, not by hard-coded column numbers.
-- Small server functions (getJobs, setDecision), clear Arabic error messages, a loading state and an empty-list state.
+- Small server functions (getJobs, setDecision), clear Arabic error messages, a loading state and an empty-list state. *(Original wording; messages are English now.)*
 
 ## Later (do NOT implement now, but leave a clean place for them)
 - V2: CV and cover-letter files: a Drive folder plus a new tab "Files" (JobID, Type, FileId, Date) to link files to jobs and open them from the job card.

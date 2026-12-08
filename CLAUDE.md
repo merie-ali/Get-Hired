@@ -1,6 +1,6 @@
 # CLAUDE.md — Job Vacancies Web App
 
-Google Apps Script Web App (container-bound to a Google Sheet) that gives the owner an Arabic RTL, mobile-first UI over a
+Google Apps Script Web App (container-bound to a Google Sheet) that gives the owner an English, left-to-right, mobile-first UI over a
 job-tracking Sheet. Files: `src/Code.gs`, `src/Index.html`, `src/appsscript.json`. No framework, no build step.
 **Full context, data model, API contract, test strategy, V2/V3 plans and the original prompt: `docs/PROJECT_BRIEF.md`.
 Read it before making changes.**
@@ -23,7 +23,8 @@ Read it before making changes.**
 ## Hard rules for the UI
 - Sheet/Drive/LLM content is untrusted: `textContent` only; no `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`eval`/`new Function`/`document.write`.
 - Open only `https://` links with `rel="noopener noreferrer"`.
-- Arabic RTL, responsive, light/dark by device, 44 px touch targets; technical terms and Sheet values stay English; isolate them in `<bdi>`.
+- English UI text, LTR (`lang="en" dir="ltr"`), responsive, light/dark by device, 44 px touch targets. Sheet values are shown as written
+  (they may be Arabic): isolate them in `<bdi>`, and give free-text blocks such as Notes `dir="auto"`.
 - Extend through `Hooks` (`cardActions`, `detailSections`, `onLoad`), not by rewriting the core.
 
 ## Commands
@@ -36,7 +37,7 @@ clasp deploy -i <DEPLOYMENT_ID> -d "vX.Y"                   # update the existin
 Both suites must pass, and UI changes must be checked visually (mobile + desktop, light + dark), before any `clasp push`.
 
 ## Working style
-- English in code/comments/commits; Arabic for the UI strings and for explanations to the owner.
+- English in code/comments/commits and in the UI strings (and server messages); Arabic only for explanations to the owner.
 - Simplest option wins when something is ambiguous; no new dependencies or build tooling without asking.
 - Small commits (`feat:`/`fix:`/`test:`/`docs:`/`refactor:`), one feature per branch. Update `docs/PROJECT_BRIEF.md` when behavior changes.
 - Status: V1 and V2 done (V1 is the sanitized baseline commit; V2 is re-applied on top of it), V3 = CV pipeline outside the app (cv-pipeline skill, files in the flat CV folder); no in-app Claude, no API key, no `UrlFetchApp`. Contract: brief §12.

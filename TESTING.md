@@ -22,7 +22,7 @@ Environment variables for the UI suite: `CHROME_PATH=/path/to/chrome` if Chrome 
 `NO_SANDBOX=1` only inside containers/CI.
 
 ## Folders
-- `tests/` — the V1 + V2 suites (45 server + 32 UI tests). They must pass against `src/`.
+- `tests/` — the V1 + V2 suites (45 server + 33 UI tests). They must pass against `src/`.
 - `reference/` — **git-ignored, not part of the repo history.** A local copy of the sanitized V2 implementation (`v2-src/`)
   and its original suites (`v2-tests/`, 43 server + 31 UI) that V2 was ported from. Not needed to run the tests.
 - The V2 suites need `CONFIG.FILES.FOLDER_ID` to stay `''`: they set the folder through the Script Property mock.
