@@ -227,6 +227,16 @@ a.file-link { color: var(--primary); }
   .grid { grid-template-columns: repeat(3, 1fr); }
 }
 
+/* ===== Add a job by link ===== */
+.addjob {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding: 12px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
+}
+.addjob label { font-size: .9rem; font-weight: 600; }
+.addjob-row { display: flex; gap: 8px; }
+.addjob-row .field-input { flex: 1; min-width: 0; }
+.addjob .muted { font-size: .82rem; }
+
 /* ===== Toast ===== */
 .toast {
   position: fixed; inset-inline: 12px; bottom: 16px; margin: 0 auto; max-width: 520px; z-index: 50;
@@ -247,6 +257,15 @@ a.file-link { color: var(--primary); }
 
 <main class="wrap">
   <!-- V3 (later): the chat panel can be mounted here as a sibling <section>, or inside the detail dialog. -->
+
+  <form class="addjob" id="addJob" novalidate>
+    <label for="addJobUrl">Add a job by link</label>
+    <div class="addjob-row">
+      <input class="field-input" id="addJobUrl" type="text" inputmode="url" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the job link (https://…)" aria-describedby="addJobHint">
+      <button type="submit" class="btn primary" id="addJobBtn">Add job</button>
+    </div>
+    <div class="muted" id="addJobHint">The link is saved in the Inbox tab of the sheet. It appears in this list once it has been processed into the Tracker.</div>
+  </form>
 
   <div id="controls" hidden>
     <div class="updated" id="updated" aria-live="polite"></div>
@@ -392,7 +411,9 @@ a.file-link { color: var(--primary); }
     setDecision: function (id, decision) { return this.call('setDecision', [id, decision]); },
     // V2
     getFiles: function (force) { return this.call('getFiles', [force === true]); },
-    linkFile: function (jobId, type, fileRef) { return this.call('linkFile', [jobId, type, fileRef]); }
+    linkFile: function (jobId, type, fileRef) { return this.call('linkFile', [jobId, type, fileRef]); },
+    // Job links
+    addJobLink: function (url) { return this.call('addJobLink', [url]); }
   };
 
   /* ---------------------------------------------------------------------------
@@ -1190,6 +1211,42 @@ a.file-link { color: var(--primary); }
   });
 
   Hooks.detailSections.push(function (job, container) { container.appendChild(buildFilesSection(job)); });
+
+  /* ===========================================================================
+   * Job links - paste a job link and it is appended to the "Inbox" tab (the server never writes Tracker)
+   * Self-contained: it wires its own form here and uses only Api, toast() and T from the core.
+   * ======================================================================== */
+  var TJ = {
+    badUrl: 'Paste the full job link, starting with https://.',
+    added: 'Link added to the Inbox tab.'
+  };
+  var JobLinks = { saving: false };
+
+  (function wireJobLinks() {
+    var form = $('addJob');
+    var input = $('addJobUrl');
+    var btn = $('addJobBtn');
+    function done() { JobLinks.saving = false; btn.disabled = false; }
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      if (JobLinks.saving) return;                                   // double click / Enter twice = one request
+      var raw = input.value.trim();
+      if (!safeHttpsUrl(raw)) { toast(TJ.badUrl, 'error'); input.focus(); return; }
+
+      JobLinks.saving = true;
+      btn.disabled = true;
+      Api.addJobLink(raw).then(function (res) {                      // the link is sent as typed; the server checks it again
+        done();
+        if (res.ok) { input.value = ''; toast(TJ.added); }
+        else toast(res.error || T.network, 'error');
+      }).catch(function (err) {
+        done();
+        if (window.console) console.error(err);
+        toast(T.badResponse, 'error');
+      });
+    });
+  })();
 
   /* ---------------------------------------------------------------------------
    * Wiring
