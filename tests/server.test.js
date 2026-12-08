@@ -180,7 +180,7 @@ function test(name, fn) {
   try { fn(); passed++; console.log('  ok   ' + name); }
   catch (e) { failed++; console.log('  FAIL ' + name + '\n       ' + (e.stack || e).split('\n').slice(0, 4).join('\n       ')); }
 }
-const arabic = (s) => /[؀-ۿ]/.test(s);
+const english = (s) => typeof s === 'string' && /[A-Za-z]{3}/.test(s) && !/[؀-ۿ]/.test(s);   // UI messages are English
 
 /* ======================================================================== V1 */
 console.log('Code.gs — V1 (regression)');
@@ -246,7 +246,7 @@ test('invalid Decision values are rejected and nothing is written', () => {
   const t = setup();
   ['go', 'GO', 'Skipped', ' Go', 'Go ', 'Applied', 'Go;DROP', '=1+1', 123, true, {}, ['Go'], 'Status'].forEach((v) => {
     const r = t.call('setDecision', 'J001', v);
-    assert.strictEqual(r.ok, false, 'accepted ' + JSON.stringify(v)); assert.strictEqual(r.code, 'BAD_DECISION'); assert(arabic(r.error));
+    assert.strictEqual(r.ok, false, 'accepted ' + JSON.stringify(v)); assert.strictEqual(r.code, 'BAD_DECISION'); assert(english(r.error));
   });
   assert.strictEqual(t.log.writes.length, 0);
 });
@@ -259,7 +259,7 @@ test('invalid IDs are rejected', () => {
   assert.strictEqual(t.log.writes.length, 0);
 });
 
-test('unknown ID -> Arabic not-found error, nothing written', () => {
+test('unknown ID -> English not-found error, nothing written', () => {
   const t = setup(); const r = t.call('setDecision', 'J999', 'Go');
   assert.strictEqual(r.ok, false); assert.strictEqual(r.code, 'NOT_FOUND'); assert(r.error.includes('J999'));
   assert.strictEqual(t.log.writes.length, 0);
@@ -293,7 +293,7 @@ test('extra columns after Q are ignored', () => {
   const t = setup({ headers, rows }); assert.strictEqual(t.call('getJobs').jobs.length, 3);
 });
 
-test('missing header -> clear Arabic error naming the column and the tab', () => {
+test('missing header -> clear English error naming the column and the tab', () => {
   const headers = HEADERS.slice(); headers[headers.indexOf('Decision')] = 'Decison';
   const t = setup({ headers }); const r = t.call('getJobs');
   assert.strictEqual(r.ok, false); assert.strictEqual(r.code, 'MISSING_HEADER'); assert(r.error.includes('Decision') && r.error.includes('Tracker'));
@@ -331,7 +331,7 @@ test('an expired chunk is treated as a cache miss, not an error', () => {
   const r = t.call('getJobs'); assert.strictEqual(r.ok, true); assert.strictEqual(r.cached, false);
 });
 
-test('lock busy: setDecision reports BUSY (Arabic), getJobs still answers without caching', () => {
+test('lock busy: setDecision reports BUSY (English), getJobs still answers without caching', () => {
   const t = setup({ lockBusy: true });
   const w = t.call('setDecision', 'J001', 'Go'); assert.strictEqual(w.ok, false); assert.strictEqual(w.code, 'BUSY'); assert.strictEqual(t.log.writes.length, 0);
   const r = t.call('getJobs'); assert.strictEqual(r.ok, true); assert.strictEqual(r.cached, false);
@@ -344,12 +344,12 @@ test('lock is always released (success and failure)', () => {
   t.call('getJobs', true); assert.strictEqual(t.isLockHeld(), false);
 });
 
-test('unexpected exception -> generic Arabic message, no stack leaked', () => {
+test('unexpected exception -> generic English message, no stack leaked', () => {
   const r = setup({ throwOnRead: true }).call('getJobs');
   assert.strictEqual(r.ok, false); assert.strictEqual(r.code, 'UNEXPECTED'); assert(!/boom|at /.test(r.error));
 });
 
-test('script not bound to a spreadsheet -> clear Arabic error', () => {
+test('script not bound to a spreadsheet -> clear English error', () => {
   const r = setup({ noSpreadsheet: true }).call('getJobs'); assert.strictEqual(r.ok, false); assert.strictEqual(r.code, 'NO_SS');
 });
 
@@ -437,7 +437,7 @@ test('bad file references are rejected: nothing written, no tab created', () => 
     'https://drive.google.com.evil.example/file/d/FILE_CV_NEW_0002/view', 'https://drive.google.com/drive/folders/FILE_CV_NEW_0002',
     '', '   ', 'short', 'x'.repeat(150), 'FILE_CV_NEW_0002; DROP', 123, null, undefined, {}].forEach((ref) => {
     const r = t.call('linkFile', 'J001', 'CV', ref);
-    assert.strictEqual(r.ok, false, 'accepted ' + JSON.stringify(ref)); assert.strictEqual(r.code, 'BAD_FILE_REF'); assert(arabic(r.error));
+    assert.strictEqual(r.ok, false, 'accepted ' + JSON.stringify(ref)); assert.strictEqual(r.code, 'BAD_FILE_REF'); assert(english(r.error));
   });
   assert.strictEqual(t.log.inserted.length, 0); assert.strictEqual(t.log.filesOps.length, 0);
 });
@@ -463,7 +463,7 @@ test('file checks: unknown file, trashed, and outside the folder are rejected be
   const a = t.call('linkFile', 'J001', 'CV', 'FILE_DOES_NOT_EXIST'); assert.strictEqual(a.code, 'NO_FILE');
   const b = t.call('linkFile', 'J001', 'CV', 'FILE_TRASHED_004'); assert.strictEqual(b.code, 'FILE_TRASHED');
   const c = t.call('linkFile', 'J001', 'CV', 'FILE_ELSEWHERE_05'); assert.strictEqual(c.code, 'NOT_IN_FOLDER');
-  [a, b, c].forEach((r) => assert(arabic(r.error)));
+  [a, b, c].forEach((r) => assert(english(r.error)));
   assert.strictEqual(t.log.inserted.length, 0); assert.strictEqual(t.log.filesOps.length, 0);
 });
 
@@ -472,7 +472,7 @@ test('shortcuts: left out of the folder listing, and linking one is refused (SHO
   const t = setup({ driveFiles: defaultDriveFiles().concat([shortcut]) });
   assert.deepStrictEqual(t.call('getFiles').folder.files.map((f) => f.id), ['FILE_CV_NEW_0002', 'FILE_CL_00000003', 'FILE_CV_OLD_0001']);
   const r = t.call('linkFile', 'J001', 'CV', 'FILE_SHORTCUT_006');
-  assert.strictEqual(r.ok, false); assert.strictEqual(r.code, 'SHORTCUT'); assert(arabic(r.error));
+  assert.strictEqual(r.ok, false); assert.strictEqual(r.code, 'SHORTCUT'); assert(english(r.error));
   assert.strictEqual(t.log.inserted.length, 0); assert.strictEqual(t.log.filesOps.length, 0);
   assert.strictEqual(t.isLockHeld(), false);
 });
@@ -514,7 +514,7 @@ test('existing Files tab: extra columns and a different column order are respect
   assert.strictEqual(t.log.inserted.length, 0);
 });
 
-test('Files tab with a missing header -> Arabic error naming the column and the Files tab; nothing written', () => {
+test('Files tab with a missing header -> English error naming the column and the Files tab; nothing written', () => {
   const t = setup({ filesHeaders: ['JobID', 'Type', 'File', 'Date'], filesRows: [['J001', 'CV', 'x', '2026-11-01']] });
   const g = t.call('getFiles'); assert.strictEqual(g.ok, false); assert.strictEqual(g.code, 'MISSING_HEADER'); assert(g.error.includes('FileId') && g.error.includes('Files'));
   const l = t.call('linkFile', 'J001', 'CV', 'FILE_CV_NEW_0002'); assert.strictEqual(l.code, 'MISSING_HEADER');
@@ -529,12 +529,12 @@ test('lock busy: linkFile -> BUSY, nothing written; the lock is released after e
   t.call('linkFile', 'J001', 'CV', 'FILE_DOES_NOT_EXIST'); assert.strictEqual(t.isLockHeld(), false);
 });
 
-test('folder: Script Property overrides the default; an unreachable folder -> Arabic NO_FOLDER', () => {
+test('folder: Script Property overrides the default; an unreachable folder -> English NO_FOLDER', () => {
   const t = setup({ props: { FILES_FOLDER_ID: 'OTHER_FOLDER' }, driveFiles: defaultDriveFiles().concat([{ id: 'FILE_IN_OTHER_001', name: 'x.pdf', updated: 1, parents: ['OTHER_FOLDER'] }]) });
   assert.deepStrictEqual(t.call('getFiles').folder.files.map((f) => f.id), ['FILE_IN_OTHER_001']);
   assert.strictEqual(t.call('linkFile', 'J001', 'CV', 'FILE_CV_NEW_0002').code, 'NOT_IN_FOLDER');   // default folder no longer applies
   const bad = setup({ props: { FILES_FOLDER_ID: 'NOPE' } });
-  const g = bad.call('getFiles'); assert.strictEqual(g.code, 'NO_FOLDER'); assert(arabic(g.error));
+  const g = bad.call('getFiles'); assert.strictEqual(g.code, 'NO_FOLDER'); assert(english(g.error));
   assert.strictEqual(bad.call('linkFile', 'J001', 'CV', 'FILE_CV_NEW_0002').code, 'NO_FOLDER');
   assert.strictEqual(bad.log.inserted.length, 0);
   const unset = setup({ props: { FILES_FOLDER_ID: null } });              // property missing and the code default is empty
@@ -547,9 +547,9 @@ test('the folder picker is capped at 300 files', () => {
   assert.strictEqual(setup({ driveFiles: many }).call('getFiles').folder.files.length, 300);
 });
 
-test('a Drive error is reported as a generic Arabic message without leaking details', () => {
+test('a Drive error is reported as a generic English message without leaking details', () => {
   const r = setup({ driveDown: true }).call('linkFile', 'J001', 'CV', 'FILE_CV_NEW_0002');
-  assert.strictEqual(r.ok, false); assert(arabic(r.error));
+  assert.strictEqual(r.ok, false); assert(english(r.error));
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

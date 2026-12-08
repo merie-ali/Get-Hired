@@ -15,7 +15,7 @@
  *     (not in a sub-folder, not trashed, not a shortcut).
  *
  * Layout of this file:
- *   1. CONFIG and Arabic messages
+ *   1. CONFIG and UI messages
  *   2. Web app entry point (doGet)
  *   3. Public API called from the browser (getJobs, setDecision, getFiles, linkFile)
  *   4. Tracker domain logic (read rows, find by ID, build job objects)
@@ -33,7 +33,7 @@
  * ========================================================================== */
 
 var CONFIG = {
-  APP_TITLE: 'الوظائف الشاغرة',
+  APP_TITLE: 'Job Vacancies',
 
   TRACKER: {
     SHEET: 'Tracker',
@@ -87,29 +87,29 @@ var CONFIG = {
   LOCK_WAIT_MS: 10000
 };
 
-// Messages shown in the UI. Arabic, with technical terms left in English.
+// Messages shown in the UI (English).
 var MSG = {
-  NO_SS: 'تعذّر الوصول إلى ملف Google Sheet. تأكد أن السكربت مرتبط بالملف (من داخل الملف: Extensions > Apps Script).',
-  NO_TRACKER: 'لم يتم العثور على تبويب «Tracker» في الملف.',
-  EMPTY_TAB: function (tab) { return 'تبويب «' + tab + '» فارغ ولا يحتوي على صف العناوين.'; },
-  MISSING_HEADER: function (h, tab) { return 'العمود «' + h + '» غير موجود في الصف الأول من تبويب «' + tab + '».'; },
-  BAD_ID: 'معرّف الوظيفة (ID) غير صالح.',
-  BAD_DECISION: 'قيمة Decision غير صالحة. المسموح فقط: Go أو Skip أو فارغ.',
-  NOT_FOUND: function (id) { return 'لم يتم العثور على الوظيفة «' + id + '». ربما حُذفت أو تغيّر معرّفها. اضغط تحديث ثم حاول مرة أخرى.'; },
-  DUPLICATE: function (id) { return 'المعرّف «' + id + '» مكرر في تبويب Tracker. تم إيقاف الكتابة حفاظاً على بياناتك؛ صحّح التكرار في الملف أولاً.'; },
-  ID_CHANGED: 'تغيّر ترتيب الصفوف أثناء العملية، لذلك لم يتم تعديل أي شيء. اضغط تحديث ثم حاول مرة أخرى.',
-  BUSY: 'الملف مشغول بعملية أخرى. انتظر لحظات ثم حاول مرة أخرى.',
-  UNEXPECTED: 'حدث خطأ غير متوقع. حاول مرة أخرى، وإن تكرر الخطأ فراجع سجل التنفيذ (Executions) في Apps Script.',
+  NO_SS: 'Could not open the Google Sheet. Make sure the script is bound to the sheet (from inside the sheet: Extensions > Apps Script).',
+  NO_TRACKER: 'The "Tracker" tab was not found in the sheet.',
+  EMPTY_TAB: function (tab) { return 'The "' + tab + '" tab is empty and has no header row.'; },
+  MISSING_HEADER: function (h, tab) { return 'The column "' + h + '" is missing from the first row of the "' + tab + '" tab.'; },
+  BAD_ID: 'The job ID is not valid.',
+  BAD_DECISION: 'Invalid Decision value. Allowed: Go, Skip or empty.',
+  NOT_FOUND: function (id) { return 'Job "' + id + '" was not found. It may have been deleted or its ID changed. Press Refresh and try again.'; },
+  DUPLICATE: function (id) { return 'The ID "' + id + '" appears more than once in the Tracker tab. Writing was stopped to protect your data; fix the duplicate in the sheet first.'; },
+  ID_CHANGED: 'The row order changed during the operation, so nothing was modified. Press Refresh and try again.',
+  BUSY: 'The sheet is busy with another operation. Wait a moment and try again.',
+  UNEXPECTED: 'An unexpected error occurred. Try again; if it keeps happening, check the Executions log in Apps Script.',
 
   // V2 (Files)
-  NO_FOLDER: 'تعذّر فتح مجلد الملفات في Drive. تأكد من معرّف المجلد ومن أن حسابك يملك صلاحية الوصول إليه.',
-  BAD_TYPE: 'نوع الملف غير صالح. المسموح فقط: CV أو Cover Letter.',
-  BAD_FILE_REF: 'لم أتعرّف على الملف. اختر ملفاً من القائمة، أو الصق رابط Drive كاملاً أو معرّف الملف.',
-  NO_FILE: 'تعذّر الوصول إلى هذا الملف في Drive. ربما حُذف أو لا تملك صلاحية عليه.',
-  FILE_TRASHED: 'هذا الملف موجود في سلة المحذوفات.',
-  SHORTCUT: 'هذا اختصار (shortcut) وليس الملف نفسه. انقل الملف الأصلي إلى المجلد ثم اضغط تحديث وحاول مرة أخرى.',
-  NOT_IN_FOLDER: 'هذا الملف ليس داخل مجلد الملفات المخصص. انقله إلى المجلد ثم اضغط تحديث وحاول مرة أخرى.',
-  DUP_LINK: 'هذا الملف مربوط بهذه الوظيفة بالفعل بنفس النوع.'
+  NO_FOLDER: 'Could not open the files folder in Drive. Check the folder ID and that your account can access it.',
+  BAD_TYPE: 'Invalid file type. Allowed: CV or Cover Letter.',
+  BAD_FILE_REF: 'The file was not recognized. Pick a file from the list, or paste the full Drive link or the file ID.',
+  NO_FILE: 'Could not access this file in Drive. It may have been deleted, or you may not have permission.',
+  FILE_TRASHED: 'This file is in the trash.',
+  SHORTCUT: 'This is a shortcut, not the file itself. Move the original file into the folder, press Refresh and try again.',
+  NOT_IN_FOLDER: 'This file is not inside the configured files folder. Move it into the folder, press Refresh and try again.',
+  DUP_LINK: 'This file is already linked to this job with the same type.'
 };
 
 /* =============================================================================
@@ -127,7 +127,7 @@ function doGet() {
 /* =============================================================================
  * 3. PUBLIC API (called from the browser through google.script.run)
  *    Every function returns { ok: true, ... } or { ok: false, code, error }.
- *    "error" is an Arabic message that is safe to show to the user.
+ *    "error" is an English message that is safe to show to the user.
  * ========================================================================== */
 
 /**
@@ -647,7 +647,7 @@ function appError_(code, message) {
   return e;
 }
 
-/** Wraps a public function: known errors -> Arabic message, unknown errors -> logged + generic message. */
+/** Wraps a public function: known errors -> their message, unknown errors -> logged + generic message. */
 function run_(fn) {
   try {
     return fn();
