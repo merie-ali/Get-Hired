@@ -1,5 +1,5 @@
 /**
- * Job vacancies — Web App  |  VERSION 2  (V1 job UI + V2 CV / cover-letter files)
+ * Job vacancies — Web App  |  VERSION 2  (V1 job UI + V2 CV / cover-letter files + job links)
  * -----------------------------------------------------------------------------
  * Container-bound script for the Google Sheet "Job vacancies".
  *
@@ -10,6 +10,8 @@
  *     Status and every other Tracker column are read-only. The "Guide" tab is never touched.
  *   - Tracker headers, column order and IDs are never changed; no columns are added.
  *   - V2 data lives in a NEW tab "Files" (JobID | Type | FileId | Date). The app only appends rows to it.
+ *   - Job links pasted in the UI go to a NEW tab "Inbox" (Date | URL). The app only appends rows to it; whoever
+ *     processes the Inbox creates the Tracker rows and their IDs. The app never adds a Tracker row.
  *   - Drive is read-only (scope drive.readonly): files are never created, moved, renamed or shared.
  *     A file can be linked only if it sits directly inside the configured Drive folder
  *     (not in a sub-folder, not trashed, not a shortcut).
@@ -17,9 +19,10 @@
  * Layout of this file:
  *   1. CONFIG and UI messages
  *   2. Web app entry point (doGet)
- *   3. Public API called from the browser (getJobs, setDecision, getFiles, linkFile)
+ *   3. Public API called from the browser (getJobs, setDecision, getFiles, linkFile, addJobLink)
  *   4. Tracker domain logic (read rows, find by ID, build job objects)
  *   5. Files domain logic (V2: Drive folder, "Files" tab, link validation)
+ *   5b. Inbox domain logic (job links pasted in the UI, "Inbox" tab)
  *   6. Generic Sheet helpers (also reusable for the Chat tab in V3)
  *   7. Cache helpers
  *   8. Response and error helpers
@@ -78,6 +81,14 @@ var CONFIG = {
     CACHE_KEY: 'files:v1'
   },
 
+  // Job links pasted in the UI. The app only APPENDS rows here; whoever processes the Inbox turns them into
+  // Tracker rows. Extra columns added to the tab later are respected (columns are found by header text).
+  INBOX: {
+    SHEET: 'Inbox',                       // NEW tab, created on the first link. Never part of Tracker.
+    FIELDS: { date: 'Date', url: 'URL' }, // order here = column order when the tab is created
+    MAX_URL_CHARS: 2000
+  },
+
   CACHE: {
     KEY: 'tracker:jobs:v1',
     TTL_SEC: 60,          // short on purpose: edits made directly in the Sheet appear within a minute
@@ -109,7 +120,11 @@ var MSG = {
   FILE_TRASHED: 'This file is in the trash.',
   SHORTCUT: 'This is a shortcut, not the file itself. Move the original file into the folder, press Refresh and try again.',
   NOT_IN_FOLDER: 'This file is not inside the configured files folder. Move it into the folder, press Refresh and try again.',
-  DUP_LINK: 'This file is already linked to this job with the same type.'
+  DUP_LINK: 'This file is already linked to this job with the same type.',
+
+  // Job links (Inbox)
+  BAD_URL: 'This is not a valid job link. Paste the full link, starting with https://.',
+  DUP_URL: 'This job link is already in the Inbox or in the Tracker.'
 };
 
 /* =============================================================================
@@ -250,6 +265,51 @@ function linkFile(jobId, type, fileRef) {
       });
     } finally {
       cacheClear_(CONFIG.FILES.CACHE_KEY);   // invalidate on every attempt, even a failed one
+      lock.releaseLock();
+    }
+  });
+}
+
+/**
+ * Adds a job link to the "Inbox" tab by appending ONE row (Date | URL). Tracker is never written:
+ * the Tracker rows (and their IDs) are created by whoever processes the Inbox.
+ * @param {string} rawUrl the job posting link; must be https://
+ * @return {{ok:boolean, link?:{date:string, url:string}, code?:string, error?:string}}
+ */
+function addJobLink(rawUrl) {
+  return run_(function () {
+    var url = normalizeJobUrl_(rawUrl);
+    var key = urlKey_(url);
+
+    var lock = LockService.getScriptLock();
+    if (!lock.tryLock(CONFIG.LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+
+    try {
+      // 1. Refuse a link that Tracker already has (read-only look at its Job URL / Apply URL cells).
+      var known = readAllJobs_().some(function (j) {
+        return urlKey_(j.jobUrl) === key || urlKey_(j.applyUrl) === key;
+      });
+      if (known) throw appError_('DUP_URL', MSG.DUP_URL);
+
+      // 2. Only now touch the Sheet: create "Inbox" on first use, refuse a link that is already queued, append.
+      var sheet = getOrCreateTab_(CONFIG.INBOX.SHEET, inboxHeaders_());
+      var ctx = getContext_(sheet, CONFIG.INBOX.FIELDS);
+      if (isUrlQueued_(sheet, ctx, key)) throw appError_('DUP_URL', MSG.DUP_URL);
+
+      var now = new Date();
+      var row = [];
+      for (var i = 0; i < ctx.lastCol; i++) row.push('');
+      row[ctx.col.date] = now;
+      row[ctx.col.url] = url;
+
+      var r = sheet.getLastRow() + 1;
+      sheet.getRange(r, ctx.col.url + 1).setNumberFormat('@');      // plain text, so the Sheet never reinterprets it
+      sheet.getRange(r, 1, 1, ctx.lastCol).setValues([row]);
+      sheet.getRange(r, ctx.col.date + 1).setNumberFormat('yyyy-mm-dd');
+      SpreadsheetApp.flush();
+
+      return ok_({ link: { date: Utilities.formatDate(now, Session.getScriptTimeZone(), 'yyyy-MM-dd'), url: url } });
+    } finally {
       lock.releaseLock();
     }
   });
@@ -490,6 +550,41 @@ function openLinkableFile_(fileId, folder) {
     if (parents.next().getId() === folderId) return file;
   }
   throw appError_('NOT_IN_FOLDER', MSG.NOT_IN_FOLDER);
+}
+
+/* =============================================================================
+ * 5b. INBOX DOMAIN LOGIC (job links pasted in the UI)
+ * ========================================================================== */
+
+function inboxHeaders_() {
+  return Object.keys(CONFIG.INBOX.FIELDS).map(function (k) { return CONFIG.INBOX.FIELDS[k]; });
+}
+
+/**
+ * Whitelist: ONE https:// link with a real host name (no IP address, no user@, no spaces or control characters),
+ * at most MAX_URL_CHARS long. Anything else is rejected, not "fixed". Returns the trimmed link.
+ */
+function normalizeJobUrl_(raw) {
+  var s = (typeof raw === 'string') ? raw.trim() : '';
+  if (s && s.length <= CONFIG.INBOX.MAX_URL_CHARS &&
+      /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d{1,5})?(?:[\/?#][^\s\u0000-\u001f\u007f]*)?$/i.test(s)) {
+    return s;
+  }
+  throw appError_('BAD_URL', MSG.BAD_URL);
+}
+
+/** Key for comparing two links: host in lower case, no #fragment, no trailing slash. '' when it is not an https link. */
+function urlKey_(s) {
+  var m = /^https:\/\/([^\/?#\s]+)([^?#\s]*)(\?[^#\s]*)?/i.exec(String(s || '').trim());
+  if (!m) return '';
+  return 'https://' + m[1].toLowerCase() + m[2].replace(/\/+$/, '') + (m[3] || '');
+}
+
+function isUrlQueued_(sheet, ctx, key) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return false;
+  var urls = sheet.getRange(2, ctx.col.url + 1, lastRow - 1, 1).getDisplayValues();
+  return urls.some(function (r) { return urlKey_(r[0]) === key; });
 }
 
 /* =============================================================================

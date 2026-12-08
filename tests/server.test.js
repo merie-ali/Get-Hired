@@ -11,6 +11,7 @@ const HEADERS = ['ID', 'Title', 'Category', 'Company', 'Location', 'Work Mode', 
 const STATUSES = ['New', 'Needs Input', 'Ready', 'Applied', 'Closed', 'Skipped'];
 const FOLDER = 'FAKE_FOLDER_ID_0001';       // fake id; the app reads the real one from Script Property FILES_FOLDER_ID
 const FILES_HEADERS = ['JobID', 'Type', 'FileId', 'Date'];
+const INBOX_HEADERS = ['Date', 'URL'];
 
 function makeRows(n) {
   const rows = [];
@@ -117,6 +118,9 @@ function setup(opts) {
   if (opts.filesRows || opts.filesHeaders) {
     sheets.push({ name: 'Files', obj: makeSheet('Files', opts.filesHeaders || FILES_HEADERS, opts.filesRows || []) });
   }
+  if (opts.inboxRows || opts.inboxHeaders) {
+    sheets.push({ name: 'Inbox', obj: makeSheet('Inbox', opts.inboxHeaders || INBOX_HEADERS, opts.inboxRows || []) });
+  }
 
   const guide = new Proxy({}, { get() { log.guideTouched++; throw new Error('Guide touched'); } });
   const ss = {
@@ -172,7 +176,8 @@ function setup(opts) {
   vm.runInContext(CODE, ctx);
   const call = (fn, ...args) => JSON.parse(JSON.stringify(ctx[fn](...args)));
   const filesSheet = () => { const s = sheets.find((x) => x.name === 'Files'); return s ? s.obj : null; };
-  return { ctx, call, log, sheetApi: tracker.sheetApi, store, cacheLog, html, isLockHeld: () => held, filesSheet, trackerData: () => JSON.stringify(tracker.st.data) };
+  const inboxSheet = () => { const s = sheets.find((x) => x.name === 'Inbox'); return s ? s.obj : null; };
+  return { ctx, call, log, sheetApi: tracker.sheetApi, store, cacheLog, html, isLockHeld: () => held, filesSheet, inboxSheet, trackerData: () => JSON.stringify(tracker.st.data) };
 }
 
 let passed = 0, failed = 0;
@@ -367,10 +372,10 @@ test('Guide tab is never touched', () => {
 /* ======================================================================== V2 */
 console.log('\nCode.gs — V2 (Files)');
 
-test('only doGet / getJobs / setDecision / getFiles / linkFile are public; helpers end with "_"', () => {
+test('only doGet / getJobs / setDecision / getFiles / linkFile / addJobLink are public; helpers end with "_"', () => {
   const t = setup();
   const pub = Object.keys(t.ctx).filter((k) => typeof t.ctx[k] === 'function' && !k.endsWith('_')).sort();
-  assert.deepStrictEqual(pub, ['doGet', 'getFiles', 'getJobs', 'linkFile', 'setDecision']);
+  assert.deepStrictEqual(pub, ['addJobLink', 'doGet', 'getFiles', 'getJobs', 'linkFile', 'setDecision']);
 });
 
 test('getFiles with no Files tab: no links, folder listing newest-first without trashed files, and NO tab is created', () => {
@@ -550,6 +555,112 @@ test('the folder picker is capped at 300 files', () => {
 test('a Drive error is reported as a generic English message without leaking details', () => {
   const r = setup({ driveDown: true }).call('linkFile', 'J001', 'CV', 'FILE_CV_NEW_0002');
   assert.strictEqual(r.ok, false); assert(english(r.error));
+});
+
+// ---------------------------------------------------------------- Job links (Inbox)
+console.log('Job links (Inbox)');
+const GOOD_URL = 'https://jobs.example.com/view/12345?ref=abc';
+const inboxData = (t) => t.inboxSheet().sheetApi.data();
+
+test('addJobLink: the first link creates the Inbox tab (Date | URL, bold + frozen header) and appends one row', () => {
+  const t = setup(); const before = t.trackerData();
+  const r = t.call('addJobLink', GOOD_URL);
+  assert.strictEqual(r.ok, true); assert.strictEqual(r.link.url, GOOD_URL); assert(/^\d{4}-\d{2}-\d{2}$/.test(r.link.date));
+  assert.deepStrictEqual(t.log.inserted, [{ name: 'Inbox', idx: 2 }]);                  // after Tracker and Guide
+  const inbox = t.inboxSheet();
+  assert.strictEqual(JSON.stringify(inbox.sheetApi.headers()), '["Date","URL"]');
+  assert.strictEqual(inbox.sheetApi.data().length, 1);
+  assert(isDate(inbox.sheetApi.data()[0][0])); assert.strictEqual(inbox.sheetApi.data()[0][1], GOOD_URL);
+  const ops = t.log.filesOps;
+  assert(ops.every((o) => o.sheet === 'Inbox'), 'only the Inbox tab is written');
+  assert(ops.some((o) => o.op === 'setFrozenRows') && ops.some((o) => o.op === 'setFontWeight' && o.weight === 'bold'));
+  assert(ops.some((o) => o.op === 'setNumberFormat' && o.col === 2 && o.format === '@'));          // the URL cell is plain text
+  assert(ops.some((o) => o.op === 'setNumberFormat' && o.col === 1 && o.format === 'yyyy-mm-dd'));
+  assert.strictEqual(t.log.writes.length, 0); assert.strictEqual(t.trackerData(), before);          // Tracker is never written
+  assert.strictEqual(t.log.guideTouched, 0);
+});
+
+test('addJobLink: stores the link as pasted (trimmed); later links are appended and the header is not rewritten', () => {
+  const t = setup();
+  assert.strictEqual(t.call('addJobLink', '  ' + GOOD_URL + '\n').link.url, GOOD_URL);
+  assert.strictEqual(t.call('addJobLink', 'https://boards.example.org/acme/jobs/42').ok, true);
+  assert.strictEqual(t.log.inserted.length, 1);
+  assert.deepStrictEqual(inboxData(t).map((r) => r[1]), [GOOD_URL, 'https://boards.example.org/acme/jobs/42']);
+  assert.strictEqual(t.log.filesOps.filter((o) => o.op === 'setValues' && o.row === 1).length, 1);   // header written once
+});
+
+test('addJobLink accepts ordinary job links (query, fragment, port, upper case, punycode, encoded path, 2000 chars)', () => {
+  const t = setup();
+  ['https://www.linkedin.com/jobs/view/123456/', 'https://boards.example.org/acme/jobs/42?gh_src=x&utm_source=y', 'HTTPS://EXAMPLE.ORG/Jobs/7#apply',
+    'https://example.org:8443/job/9', 'https://xn--mgbh0fb.example/job', 'https://example.org/jobs/%D8%B3', 'https://example.net/' + 'a'.repeat(1980)
+  ].forEach((u) => { const r = t.call('addJobLink', u); assert.strictEqual(r.ok, true, u.slice(0, 60) + ' -> ' + JSON.stringify(r)); });
+  assert.strictEqual(inboxData(t).length, 7);
+});
+
+test('addJobLink rejects anything but one https link with a real host name: BAD_URL, nothing written, no tab created', () => {
+  const t = setup();
+  ['http://jobs.example.com/1', 'javascript:alert(1)', 'data:text/html,<script>1</script>', 'ftp://example.com/x', '//example.com/x', 'jobs.example.com/1',
+    'https://', 'https://localhost/x', 'https://10.0.0.1/x', 'https://example.com@evil.example/x', 'https://evil.example@example.com/',
+    'https://exa mple.com/x', 'https://example.com/a b', 'https://example.com/\u0000', 'https://example.com/' + 'a'.repeat(2000),
+    'https://example.com/x https://example.org/y', '=HYPERLINK("https://example.com")', '', '   ', 'not a link', 123, null, undefined, {}, ['https://example.com/x']
+  ].forEach((u) => {
+    const r = t.call('addJobLink', u);
+    assert.strictEqual(r.ok, false, 'accepted ' + JSON.stringify(u)); assert.strictEqual(r.code, 'BAD_URL'); assert(english(r.error));
+  });
+  assert.strictEqual(t.log.inserted.length, 0); assert.strictEqual(t.log.filesOps.length, 0); assert.strictEqual(t.log.writes.length, 0);
+});
+
+test('addJobLink: a link already in the Inbox is refused (DUP_URL), whatever the case, fragment or trailing slash; another query is a new link', () => {
+  const t = setup({ inboxRows: [['2026-11-20', 'https://jobs.example.com/view/12345']] });
+  ['https://jobs.example.com/view/12345', 'https://JOBS.example.com/view/12345/', 'https://jobs.example.com/view/12345#apply'].forEach((u) => {
+    const r = t.call('addJobLink', u); assert.strictEqual(r.ok, false, u); assert.strictEqual(r.code, 'DUP_URL'); assert(english(r.error));
+  });
+  assert.strictEqual(inboxData(t).length, 1); assert.strictEqual(t.log.filesOps.length, 0);
+  assert.strictEqual(t.call('addJobLink', 'https://jobs.example.com/view/12345?ref=2').ok, true);
+  assert.strictEqual(inboxData(t).length, 2);
+});
+
+test('addJobLink: a link Tracker already has (Job URL, Apply URL, or the hyperlink behind a label) is refused and no Inbox tab is created', () => {
+  const rows = makeRows(27); rows[0][8] = 'See posting';                       // J001: the cell shows a label, the hyperlink is hidden
+  const t = setup({ rows, links: { '2,9': 'https://hidden.example/job/1' } });
+  ['https://example.com/jobs/5', 'https://example.com/apply/5', 'https://EXAMPLE.com/jobs/5/', 'https://example.com/jobs/5#x', 'https://hidden.example/job/1'].forEach((u) => {
+    const r = t.call('addJobLink', u); assert.strictEqual(r.ok, false, u); assert.strictEqual(r.code, 'DUP_URL');
+  });
+  assert.strictEqual(t.log.inserted.length, 0); assert.strictEqual(t.log.filesOps.length, 0); assert.strictEqual(t.log.writes.length, 0);
+  assert.strictEqual(t.call('addJobLink', 'https://example.com/jobs/5000').ok, true);          // a different job is fine
+});
+
+test('addJobLink: lock busy -> BUSY and nothing written; the lock is released after every outcome', () => {
+  const b = setup({ lockBusy: true }); const r = b.call('addJobLink', GOOD_URL);
+  assert.strictEqual(r.code, 'BUSY'); assert.strictEqual(b.log.inserted.length, 0); assert.strictEqual(b.log.filesOps.length, 0);
+  const t = setup();
+  t.call('addJobLink', GOOD_URL); assert.strictEqual(t.isLockHeld(), false);
+  t.call('addJobLink', GOOD_URL); assert.strictEqual(t.isLockHeld(), false);        // duplicate
+  t.call('addJobLink', 'nope'); assert.strictEqual(t.isLockHeld(), false);          // invalid
+  const u = setup({ throwOnRead: true }); const x = u.call('addJobLink', GOOD_URL);   // Tracker unreadable
+  assert.strictEqual(x.code, 'UNEXPECTED'); assert.strictEqual(u.isLockHeld(), false); assert.strictEqual(u.log.inserted.length, 0);
+});
+
+test('addJobLink: an Inbox tab with extra columns and another column order is respected', () => {
+  const t = setup({ inboxHeaders: ['Note', 'URL', 'Date', 'JobID'], inboxRows: [['x', 'https://old.example/1', '2026-11-01', 'J001']] });
+  assert.strictEqual(t.call('addJobLink', GOOD_URL).ok, true);
+  const row = inboxData(t)[1];
+  assert.strictEqual(row[1], GOOD_URL); assert(isDate(row[2])); assert.strictEqual(row[0], ''); assert.strictEqual(row[3], '');
+  assert.deepStrictEqual(t.inboxSheet().sheetApi.headers(), ['Note', 'URL', 'Date', 'JobID']); assert.strictEqual(t.log.inserted.length, 0);
+});
+
+test('addJobLink: an Inbox tab without a URL header -> English error naming the column and the tab; nothing written', () => {
+  const t = setup({ inboxHeaders: ['Date', 'Link'], inboxRows: [] });
+  const r = t.call('addJobLink', GOOD_URL);
+  assert.strictEqual(r.ok, false); assert.strictEqual(r.code, 'MISSING_HEADER'); assert(r.error.includes('URL') && r.error.includes('Inbox') && english(r.error));
+  assert.strictEqual(t.log.filesOps.length, 0); assert.strictEqual(inboxData(t).length, 0);
+});
+
+test('addJobLink does not need Drive, and getJobs / setDecision keep working after it', () => {
+  const t = setup({ driveDown: true });
+  assert.strictEqual(t.call('addJobLink', GOOD_URL).ok, true);
+  assert.strictEqual(t.call('getJobs').ok, true); assert.strictEqual(t.call('setDecision', 'J001', 'Go').ok, true);
+  assert.strictEqual(t.log.writes.length, 1);                                       // only the Decision cell, as before
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
