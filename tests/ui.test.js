@@ -59,7 +59,7 @@ const FILES = {
 const STUB = (jobs, files) => `
 (function(){
   window.__calls = [];
-  window.__srv = { jobs: ${JSON.stringify(jobs)}, files: ${JSON.stringify(files)}, folderUrl: ${JSON.stringify(FOLDER_URL)}, delay: 120, failNext: false, failIds: {}, failFilesNext: false, failLink: false };
+  window.__srv = { jobs: ${JSON.stringify(jobs)}, files: ${JSON.stringify(files)}, folderUrl: ${JSON.stringify(FOLDER_URL)}, delay: 120, failNext: false, failIds: {}, failFilesNext: false, failLink: false, failAdd: false, inbox: [] };
   function fileIdOf(ref) {
     ref = String(ref || '').trim();
     var m = ref.match(/\\/d\\/([A-Za-z0-9_-]{10,})/) || ref.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
@@ -83,6 +83,14 @@ const STUB = (jobs, files) => `
       var link = { jobId: jobId, type: type, fileId: id, date: '2026-11-25', name: f.name, url: f.url, inFolder: true };
       s.files.links.push(link);
       return { ok: true, link: JSON.parse(JSON.stringify(link)) };
+    }
+    if (name === 'addJobLink') {
+      var u = String(args[0] || '').trim();
+      if (s.failAdd) return { ok: false, code: 'BUSY', error: 'The sheet is busy (test).' };
+      if (!/^https:\\/\\//i.test(u)) return { ok: false, code: 'BAD_URL', error: 'This is not a valid job link (test).' };
+      if (s.inbox.indexOf(u) !== -1) return { ok: false, code: 'DUP_URL', error: 'This job link is already in the Inbox or in the Tracker (test).' };
+      s.inbox.push(u);
+      return { ok: true, link: { date: '2026-11-25', url: u } };
     }
     if (name === 'getJobs') {
       if (s.failNext) { s.failNext = false; return { ok: false, code: 'X', error: 'Could not read the sheet (test).' }; }
@@ -636,6 +644,105 @@ async function test(name, fn) {
     await ctx.close();
   });
 
+  // ---------------------------------------------------------------- Job links (Inbox)
+  console.log('Job links (Inbox)');
+  const LINK = 'https://jobs.example.com/view/12345?ref=abc';
+  const addCalls = (page) => page.evaluate(() => window.__calls.filter((c) => c[0] === 'addJobLink'));
+  const toastShown = (page) => page.waitForFunction(() => !document.getElementById('toast').hidden);
+  const hideToast = (page) => page.evaluate(() => { document.getElementById('toast').hidden = true; });
+  const toastText = (page) => page.textContent('#toast');
+
+  await test('Job links: the form is on the page even when the jobs fail to load', async () => {
+    const { page, ctx } = await open({ noWait: true, preScript: 'window.__srv.failNext = true;' });
+    await page.waitForSelector('#state[data-kind="error"]');
+    assert.strictEqual(await page.isVisible('#addJob'), true);
+    assert.strictEqual(await page.getAttribute('#addJobUrl', 'placeholder'), 'Paste the job link (https://…)');
+    assert((await page.textContent('#addJob')).includes('Inbox tab'));
+    await ctx.close();
+  });
+
+  await test('Job links: a valid link is sent once, as typed (trimmed); the box is cleared, a toast confirms, Enter works, nothing else is called', async () => {
+    const { page, ctx } = await open();
+    await page.fill('#addJobUrl', '  ' + LINK + ' '); await page.click('#addJobBtn');
+    await toastShown(page);
+    assert((await toastText(page)).includes('Link added'));
+    assert.strictEqual(await page.inputValue('#addJobUrl'), '');
+    await hideToast(page);
+    await page.fill('#addJobUrl', 'https://boards.example.org/acme/jobs/42'); await page.press('#addJobUrl', 'Enter');
+    await toastShown(page);
+    assert.deepStrictEqual((await addCalls(page)).map((c) => c[1]), [LINK, 'https://boards.example.org/acme/jobs/42']);
+    assert.deepStrictEqual(await page.evaluate(() => window.__srv.inbox), [LINK, 'https://boards.example.org/acme/jobs/42']);
+    const others = await page.evaluate(() => window.__calls.filter((c) => c[0] !== 'addJobLink' && c[0] !== 'getJobs' && c[0] !== 'getFiles').length);
+    assert.strictEqual(others, 0);                                                    // no Decision, no file link
+    assert.strictEqual(await page.evaluate(() => window.__calls.filter((c) => c[0] === 'getJobs').length), 1);   // the list is not reloaded
+    await ctx.close();
+  });
+
+  await test('Job links: text that is not an https link shows an error and never reaches the server; the text stays', async () => {
+    const { page, ctx } = await open();
+    for (const bad of ['http://example.com/x', 'javascript:alert(1)', 'jobs.example.com/1', 'hello world', 'https://', '', '   ']) {
+      await hideToast(page);
+      await page.fill('#addJobUrl', bad); await page.click('#addJobBtn');
+      await toastShown(page);
+      assert.strictEqual(await page.evaluate(() => document.getElementById('toast').classList.contains('error')), true, JSON.stringify(bad));
+      assert((await toastText(page)).includes('Paste the full job link'));
+      assert.strictEqual(await page.inputValue('#addJobUrl'), bad);
+    }
+    assert.strictEqual((await addCalls(page)).length, 0);
+    await ctx.close();
+  });
+
+  await test('Job links: a server refusal (busy, duplicate) shows its message, keeps the text and unlocks the button', async () => {
+    const { page, ctx } = await open();
+    await page.evaluate(() => { window.__srv.failAdd = true; });
+    await page.fill('#addJobUrl', LINK); await page.click('#addJobBtn'); await toastShown(page);
+    assert((await toastText(page)).includes('is busy'));
+    assert.strictEqual(await page.evaluate(() => document.getElementById('toast').classList.contains('error')), true);
+    assert.strictEqual(await page.inputValue('#addJobUrl'), LINK);
+    assert.strictEqual(await page.isDisabled('#addJobBtn'), false);
+    await hideToast(page);
+    await page.evaluate(() => { window.__srv.failAdd = false; });
+    await page.click('#addJobBtn'); await toastShown(page);
+    assert((await toastText(page)).includes('Link added'));
+    await hideToast(page);
+    await page.fill('#addJobUrl', LINK); await page.click('#addJobBtn'); await toastShown(page);              // the same link again
+    assert((await toastText(page)).includes('already in the Inbox'));
+    assert.strictEqual(await page.inputValue('#addJobUrl'), LINK);
+    await ctx.close();
+  });
+
+  await test('Job links: double-clicking sends one request (the button is locked while saving)', async () => {
+    const { page, ctx } = await open();
+    await page.fill('#addJobUrl', LINK); await page.dblclick('#addJobBtn');
+    await toastShown(page); await page.waitForTimeout(400);
+    assert.strictEqual((await addCalls(page)).length, 1);
+    assert.strictEqual(await page.isDisabled('#addJobBtn'), false);
+    await ctx.close();
+  });
+
+  await test('Job links: the pasted text never becomes markup or script', async () => {
+    const { page, ctx, errors } = await open();
+    const evil = 'https://example.com/<svg/onload=window.__xss=9>';
+    await page.fill('#addJobUrl', evil); await page.click('#addJobBtn'); await toastShown(page);
+    assert.strictEqual((await addCalls(page))[0][1], evil);
+    assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
+    assert.strictEqual(await page.$$eval('#toast svg, #addJob svg', (e) => e.length), 0);
+    assert.deepStrictEqual(errors, []);
+    await ctx.close();
+  });
+
+  await test('Job links: mobile layout - on top, no horizontal overflow, input and button on one row, 44px targets', async () => {
+    const { page, ctx } = await open({ mobile: true });
+    assert.strictEqual(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    assert.strictEqual(await page.evaluate(() => document.querySelector('main').firstElementChild.id), 'addJob');
+    const r = await page.evaluate(() => {
+      const i = document.getElementById('addJobUrl').getBoundingClientRect(), b = document.getElementById('addJobBtn').getBoundingClientRect();
+      return { ih: i.height, bh: b.height, sameRow: Math.abs(i.top - b.top) < 4, btnRight: b.left > i.left };   // LTR: the button is right of the box
+    });
+    assert(r.ih >= 43 && r.bh >= 43, JSON.stringify(r)); assert.strictEqual(r.sameRow, true); assert.strictEqual(r.btnRight, true);
+    await ctx.close();
+  });
+
   await test('source has no HTML-string injection APIs', async () => {
     const src = fs.readFileSync(HTML, 'utf8');
     ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function'].forEach((s) => assert(!src.includes(s), 'found ' + s));
@@ -673,6 +780,17 @@ async function test(name, fn) {
     await page.click('[data-job-id="J003"] .title-btn'); await page.waitForSelector('dialog[open] .files');
     await page.evaluate(() => { const b = document.getElementById('detailBody'); b.scrollTop = b.scrollHeight; });
     await page.screenshot({ path: path.join(OUT, 'v2-desktop-dark-files.png') }); await ctx.close();
+  }
+
+  { // add-a-job form: with a link typed (mobile light) and after an error (desktop dark)
+    const { page, ctx } = await open({ mobile: true });
+    await page.fill('#addJobUrl', LINK); await page.waitForTimeout(100);
+    await page.screenshot({ path: path.join(OUT, 'addjob-mobile-light.png') }); await ctx.close();
+  }
+  {
+    const { page, ctx } = await open({ viewport: { width: 1280, height: 900 }, dark: true });
+    await page.fill('#addJobUrl', 'http://insecure.example/x'); await page.click('#addJobBtn'); await toastShown(page);
+    await page.screenshot({ path: path.join(OUT, 'addjob-desktop-dark-error.png') }); await ctx.close();
   }
 
   { // mobile detail scrolled to Notes
