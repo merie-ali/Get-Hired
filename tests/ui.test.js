@@ -69,27 +69,27 @@ const STUB = (jobs, files) => `
   function handle(name, args) {
     var s = window.__srv;
     if (name === 'getFiles') {
-      if (s.failFilesNext) { s.failFilesNext = false; return { ok: false, code: 'X', error: 'تعذّر قراءة مجلد الملفات (اختبار).' }; }
+      if (s.failFilesNext) { s.failFilesNext = false; return { ok: false, code: 'X', error: 'Could not read the files folder (test).' }; }
       return { ok: true, links: JSON.parse(JSON.stringify(s.files.links)), folder: { url: s.folderUrl, files: JSON.parse(JSON.stringify(s.files.folderFiles)) }, fetchedAt: Date.now(), cached: args[0] !== true };
     }
     if (name === 'linkFile') {
       var jobId = args[0], type = args[1], id = fileIdOf(args[2]);
-      if (s.failLink) return { ok: false, code: 'BUSY', error: 'الملف مشغول (اختبار).' };
-      if (type !== 'CV' && type !== 'Cover Letter') return { ok: false, error: 'نوع غير صالح' };
-      if (!s.jobs.some(function (x) { return x.id === jobId; })) return { ok: false, error: 'الوظيفة غير موجودة' };
+      if (s.failLink) return { ok: false, code: 'BUSY', error: 'The sheet is busy (test).' };
+      if (type !== 'CV' && type !== 'Cover Letter') return { ok: false, error: 'Invalid type' };
+      if (!s.jobs.some(function (x) { return x.id === jobId; })) return { ok: false, error: 'Job not found' };
       var f = s.files.folderFiles.find(function (x) { return x.id === id; });
-      if (!f) return { ok: false, code: 'NOT_IN_FOLDER', error: 'هذا الملف ليس داخل المجلد المحدد (اختبار).' };
-      if (s.files.links.some(function (l) { return l.jobId === jobId && l.type === type && l.fileId === id; })) return { ok: false, error: 'هذا الملف مرتبط بهذه الوظيفة مسبقاً.' };
+      if (!f) return { ok: false, code: 'NOT_IN_FOLDER', error: 'This file is not inside the configured folder (test).' };
+      if (s.files.links.some(function (l) { return l.jobId === jobId && l.type === type && l.fileId === id; })) return { ok: false, error: 'This file is already linked to this job.' };
       var link = { jobId: jobId, type: type, fileId: id, date: '2026-11-25', name: f.name, url: f.url, inFolder: true };
       s.files.links.push(link);
       return { ok: true, link: JSON.parse(JSON.stringify(link)) };
     }
     if (name === 'getJobs') {
-      if (s.failNext) { s.failNext = false; return { ok: false, code: 'X', error: 'تعذّر قراءة الملف (اختبار).' }; }
+      if (s.failNext) { s.failNext = false; return { ok: false, code: 'X', error: 'Could not read the sheet (test).' }; }
       return { ok: true, jobs: JSON.parse(JSON.stringify(s.jobs)), fetchedAt: Date.now(), cached: args[0] !== true };
     }
     if (name === 'setDecision') {
-      if (s.failIds[args[0]]) return { ok: false, code: 'BUSY', error: 'الملف مشغول (اختبار).' };
+      if (s.failIds[args[0]]) return { ok: false, code: 'BUSY', error: 'The sheet is busy (test).' };
       var j = s.jobs.find(function (x) { return x.id === args[0]; });
       if (!j) return { ok: false, error: 'not found' };
       j.decision = args[1] || '';
@@ -148,7 +148,7 @@ async function test(name, fn) {
     await page.evaluate(() => { window.__srv.delay = 600; });
     await page.reload(); // the stub re-runs; delay set again below
     await page.waitForSelector('.state .spinner', { timeout: 3000 });
-    assert((await page.textContent('#state')).includes('جارٍ تحميل'));
+    assert((await page.textContent('#state')).includes('Loading jobs'));
     assert.strictEqual(await page.isHidden('#controls'), true);
     await page.waitForSelector('.card', { timeout: 5000 });
     assert.strictEqual(await page.isVisible('#controls'), true);
@@ -167,7 +167,7 @@ async function test(name, fn) {
     assert.strictEqual(ids.length, 30);
     assert.deepStrictEqual(ids.slice(0, 3), ['J028', 'J029', 'J030']);   // 99, 98, 97
     assert.strictEqual(ids[ids.length - 1], 'J009');                       // null match last
-    assert.strictEqual(await countText(page), 'عرض 30 من 30 وظيفة');
+    assert.strictEqual(await countText(page), 'Showing 30 of 30 jobs');
     assert.deepStrictEqual(errors, []); await ctx.close();
   });
 
@@ -199,7 +199,7 @@ async function test(name, fn) {
     assert.deepStrictEqual(await page.$$eval('[data-job-id="J029"] a', (as) => as.map((a) => a.href)), ['https://ok.example/apply?a=1&b=2']);
     // "SAME (...)" apply text on J004 -> no Apply button on the card
     const j4 = await page.$$eval('[data-job-id="J004"] a', (as) => as.map((a) => a.textContent));
-    assert.deepStrictEqual(j4, ['فتح الوظيفة']);
+    assert.deepStrictEqual(j4, ['Open job']);
     await ctx.close();
   });
 
@@ -295,7 +295,7 @@ async function test(name, fn) {
     const { page, ctx } = await open();
     await page.fill('#q', 'zzzz-nothing'); await page.waitForTimeout(300);
     assert.strictEqual(await page.$$eval('.card', (e) => e.length), 0);
-    assert((await page.textContent('#state')).includes('لا توجد وظائف مطابقة'));
+    assert((await page.textContent('#state')).includes('No matching jobs'));
     await page.click('#state button'); assert.strictEqual((await cardIds(page)).length, 30);
     assert.strictEqual(await page.isHidden('#state'), true);
     await ctx.close();
@@ -303,7 +303,7 @@ async function test(name, fn) {
 
   await test('empty Tracker shows the empty-list state', async () => {
     const { page, ctx } = await open({ jobs: [], noWait: true });
-    await page.waitForFunction(() => document.getElementById('state').textContent.includes('لا توجد وظائف بعد'));
+    await page.waitForFunction(() => document.getElementById('state').textContent.includes('No jobs yet'));
     assert.strictEqual(await page.$$eval('.card', (e) => e.length), 0); await ctx.close();
   });
 
@@ -325,13 +325,13 @@ async function test(name, fn) {
     assert.deepStrictEqual(errors, []); await ctx.close();
   });
 
-  await test('while saving the card is locked; a failed save shows an Arabic error and changes nothing', async () => {
+  await test('while saving the card is locked; a failed save shows an error and changes nothing', async () => {
     const { page, ctx } = await open();
     await page.evaluate(() => { window.__srv.failIds['J011'] = true; window.__srv.delay = 500; });
     await page.click('[data-job-id="J011"] .seg-btn.go');
     assert.strictEqual(await page.$eval('[data-job-id="J011"]', (e) => e.classList.contains('busy')), true);
     await page.waitForFunction(() => document.getElementById('toast').classList.contains('error'));
-    assert((await page.textContent('#toast')).includes('الملف مشغول'));
+    assert((await page.textContent('#toast')).includes('is busy'));
     assert.strictEqual(await page.$eval('[data-job-id="J011"]', (e) => e.getAttribute('data-decision')), '');
     assert.strictEqual(await page.$eval('[data-job-id="J011"]', (e) => e.classList.contains('busy')), false);
     await ctx.close();
@@ -346,13 +346,13 @@ async function test(name, fn) {
     const txt = await page.$eval('dialog', (e) => e.innerText);
     assert(txt.includes('سطر ثانٍ من الملاحظات مع English words.'));
     assert(txt.includes('Tasks 50') && txt.includes('Minimum 26') && txt.includes('Differentiators 5'));
-    assert(txt.includes('Requires onsite 5 days a week') && txt.includes('استبعاد محتمل'));
+    assert(txt.includes('Requires onsite 5 days a week') && txt.includes('Possible exclusion'));
     assert.strictEqual(await page.$$eval('dialog .notes-text', (e) => e[0].textContent.includes('\n')), true);
     await page.screenshot({ path: path.join(OUT, 'mobile-detail.png') });
 
     await page.keyboard.press('Escape'); await page.waitForSelector('dialog:not([open])', { state: 'attached' });
     await page.click('[data-job-id="J004"] .title-btn'); await page.waitForSelector('dialog[open]');
-    assert((await page.$eval('dialog', (e) => e.innerText)).includes('سؤال بانتظار تأكيدك'));
+    assert((await page.$eval('dialog', (e) => e.innerText)).includes('Question awaiting your confirmation'));
     await page.click('#detailClose'); await page.waitForSelector('dialog:not([open])', { state: 'attached' });
     assert.strictEqual(await page.evaluate(() => document.body.classList.contains('modal-open')), false);
     await ctx.close();
@@ -388,14 +388,14 @@ async function test(name, fn) {
     await page.waitForFunction(() => !document.getElementById('refresh').disabled);
     assert.deepStrictEqual(await page.evaluate(() => window.__calls.filter((c) => c[0] === 'getJobs')), [['getJobs', false], ['getJobs', true]]);
     assert((await page.textContent('body')).includes('Changed in the Sheet'));
-    assert((await page.textContent('#updated')).startsWith('آخر قراءة من الملف'));
+    assert((await page.textContent('#updated')).startsWith('Last read from the sheet'));
     await ctx.close();
   });
 
-  await test('load error shows an Arabic message with Retry; refresh error keeps the old list', async () => {
+  await test('load error shows an error message with Retry; refresh error keeps the old list', async () => {
     const { page, ctx } = await open({ noWait: true, preScript: 'window.__srv.failNext = true;' });
     await page.waitForSelector('#state[data-kind="error"]');
-    assert((await page.textContent('#state')).includes('تعذّر قراءة الملف'));
+    assert((await page.textContent('#state')).includes('Could not read the sheet'));
     await page.click('#state button'); await page.waitForSelector('.card');
     await page.evaluate(() => { window.__srv.failNext = true; });
     await page.click('#refresh'); await page.waitForFunction(() => document.getElementById('toast').classList.contains('error'));
@@ -403,12 +403,28 @@ async function test(name, fn) {
     await ctx.close();
   });
 
-  await test('layout: no horizontal overflow on mobile; RTL; 44px touch targets', async () => {
+  await test('layout: no horizontal overflow on mobile; English LTR; 44px touch targets', async () => {
     const { page, ctx } = await open({ mobile: true });
     assert.strictEqual(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
-    assert.strictEqual(await page.evaluate(() => document.documentElement.dir), 'rtl');
+    assert.strictEqual(await page.evaluate(() => document.documentElement.dir), 'ltr');
+    assert.strictEqual(await page.evaluate(() => document.documentElement.lang), 'en');
+    // LTR order: the title is on the left and the Refresh button on the right
+    assert.strictEqual(await page.evaluate(() => document.querySelector('.topbar h1').getBoundingClientRect().left < document.getElementById('refresh').getBoundingClientRect().left), true);
     const small = await page.$$eval('.seg-btn, .btn, .counter', (els) => els.filter((e) => e.offsetParent && e.getBoundingClientRect().height < 43).length);
     assert.strictEqual(small, 0);
+    await ctx.close();
+  });
+
+  await test('Notes follow their own text direction (dir=auto): Arabic notes RTL, English notes LTR', async () => {
+    const { page, ctx } = await open();
+    const dirOf = async (id) => {
+      await page.click('[data-job-id="' + id + '"] .title-btn'); await page.waitForSelector('dialog[open]');
+      const d = await page.$eval('dialog .notes-text', (e) => getComputedStyle(e).direction);
+      await page.keyboard.press('Escape'); await page.waitForSelector('dialog:not([open])', { state: 'attached' });
+      return d;
+    };
+    assert.strictEqual(await dirOf('J003'), 'rtl');   // Arabic fixture notes
+    assert.strictEqual(await dirOf('J028'), 'ltr');   // Latin fixture notes
     await ctx.close();
   });
 
@@ -430,7 +446,7 @@ async function test(name, fn) {
     await page.waitForFunction(() => document.querySelector('[data-job-id="J001"] a.btn[title]'));
     assert.deepStrictEqual(await page.evaluate(() => window.__calls.filter((c) => c[0] === 'getFiles')), [['getFiles', false]]);
     const labels = (id) => page.$$eval('[data-job-id="' + id + '"] .links a', (as) => as.map((a) => a.textContent));
-    assert.deepStrictEqual(await labels('J001'), ['فتح الوظيفة', 'تقديم', 'CV', 'Cover Letter']);
+    assert.deepStrictEqual(await labels('J001'), ['Open job', 'Apply', 'CV', 'Cover Letter']);
     assert.deepStrictEqual((await labels('J002')).slice(-1), ['CV']);
     assert.strictEqual((await labels('J002')).includes('Cover Letter'), false);
     assert.strictEqual((await labels('J004')).includes('CV'), false);                      // no files linked
@@ -464,10 +480,10 @@ async function test(name, fn) {
 
     await page.keyboard.press('Escape'); await page.waitForSelector('dialog:not([open])', { state: 'attached' });
     await page.click('[data-job-id="J004"] .title-btn'); await page.waitForSelector('dialog[open] .files');
-    assert((await page.textContent('dialog .files')).includes('لا توجد ملفات مرتبطة'));
+    assert((await page.textContent('dialog .files')).includes('No files are linked'));
     await page.keyboard.press('Escape'); await page.waitForSelector('dialog:not([open])', { state: 'attached' });
     await openDetailOf(page, 'J005');
-    assert((await page.textContent('dialog .files .file-row')).includes('خارج المجلد'));
+    assert((await page.textContent('dialog .files .file-row')).includes('Outside folder'));
     assert.deepStrictEqual(errors, []); await ctx.close();
   });
 
@@ -504,26 +520,26 @@ async function test(name, fn) {
     await ctx.close();
   });
 
-  await test('V2: server refusals (not in folder, duplicate, busy) show the Arabic message and add nothing', async () => {
+  await test('V2: server refusals (not in folder, duplicate, busy) show the server message and add nothing', async () => {
     const { page, ctx, errors } = await open({ viewport: { width: 1280, height: 900 } });
     await openDetailOf(page, 'J012');
     await page.fill('dialog .attach input', 'ZZZZZZZZZZZZZZZZZZZZ');
     await page.click('dialog .attach button.primary');
-    await page.waitForFunction(() => document.getElementById('toast').classList.contains('error') && document.getElementById('toast').textContent.includes('ليس داخل المجلد'));
+    await page.waitForFunction(() => document.getElementById('toast').classList.contains('error') && document.getElementById('toast').textContent.includes('not inside the configured folder'));
     assert.strictEqual(await page.$$eval('dialog .file-row', (r) => r.length), 0);
     assert.strictEqual(await page.$eval('dialog .attach button.primary', (b) => b.disabled), false);       // can retry
 
     await page.evaluate(() => { window.__srv.failLink = true; });
     await page.fill('dialog .attach input', F1);
     await page.click('dialog .attach button.primary');
-    await page.waitForFunction(() => document.getElementById('toast').textContent.includes('الملف مشغول'));
+    await page.waitForFunction(() => document.getElementById('toast').textContent.includes('is busy'));
     assert.strictEqual(await page.$$eval('dialog .file-row', (r) => r.length), 0);
 
     await page.evaluate(() => { window.__srv.failLink = false; });
     await page.click('dialog .attach button.primary'); await page.waitForSelector('dialog .file-row');
     await page.fill('dialog .attach input', F1);                                                            // same job + type + file again
     await page.click('dialog .attach button.primary');
-    await page.waitForFunction(() => document.getElementById('toast').textContent.includes('مرتبط بهذه الوظيفة مسبقاً'));
+    await page.waitForFunction(() => document.getElementById('toast').textContent.includes('already linked to this job'));
     assert.strictEqual(await page.$$eval('dialog .file-row', (r) => r.length), 1);
     assert.deepStrictEqual(errors, []); await ctx.close();
   });
@@ -584,7 +600,7 @@ async function test(name, fn) {
     assert.strictEqual((await cardIds(page)).length, 30);
     assert.strictEqual(await page.$('[data-job-id="J001"] a.btn[title]'), null);
     await page.click('[data-job-id="J001"] .title-btn'); await page.waitForSelector('dialog[open] .files');
-    assert((await page.textContent('dialog .files')).includes('تعذّر قراءة مجلد الملفات'));
+    assert((await page.textContent('dialog .files')).includes('Could not read the files folder'));
     assert.strictEqual(await page.$('dialog .attach'), null);                                             // no form without data
     await page.click('dialog .files button');
     await page.waitForSelector('dialog .file-row');

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="color-scheme" content="light dark">
-<title>الوظائف الشاغرة</title>
+<title>Job Vacancies</title>
 <style>
 /* ===== Theme: light by default, dark when the device is dark ===== */
 :root {
@@ -62,7 +62,6 @@ main.wrap { padding-bottom: 48px; }
 .topbar { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--border); }
 .topbar .wrap { display: flex; align-items: center; gap: 10px; min-height: 60px; }
 .topbar h1 { margin: 0; font-size: 1.15rem; line-height: 1.3; }
-.topbar h1 small { display: block; font-size: .75rem; font-weight: 400; color: var(--muted); }
 .topbar .grow { flex: 1; min-width: 0; }
 .updated { padding-top: 10px; font-size: .78rem; color: var(--muted); }
 
@@ -241,8 +240,8 @@ a.file-link { color: var(--primary); }
 
 <header class="topbar">
   <div class="wrap">
-    <h1 class="grow">الوظائف الشاغرة <small>Job vacancies</small></h1>
-    <button type="button" class="btn" id="refresh"><span class="ico" aria-hidden="true">↻</span><span>تحديث</span></button>
+    <h1 class="grow">Job vacancies</h1>
+    <button type="button" class="btn" id="refresh"><span class="ico" aria-hidden="true">↻</span><span>Refresh</span></button>
   </div>
 </header>
 
@@ -253,11 +252,11 @@ a.file-link { color: var(--primary); }
     <div class="updated" id="updated" aria-live="polite"></div>
     <nav class="counters" id="counters" aria-label="Status"></nav>
 
-    <section aria-label="بحث وفلاتر">
+    <section aria-label="Search and filters">
       <div class="searchrow">
-        <input class="field-input" id="q" type="search" placeholder="بحث في Title / Company / Notes" aria-label="بحث في Title وCompany وNotes" autocomplete="off">
+        <input class="field-input" id="q" type="search" placeholder="Search Title / Company / Notes" aria-label="Search Title, Company and Notes" autocomplete="off">
         <button type="button" class="btn" id="filterToggle" aria-expanded="false" aria-controls="filterPanel">
-          <span>الفلاتر</span> <span class="badge-count" id="filterBadge" hidden></span>
+          <span>Filters</span> <span class="badge-count" id="filterBadge" hidden></span>
         </button>
       </div>
 
@@ -267,33 +266,33 @@ a.file-link { color: var(--primary); }
         <label>Work Mode <select class="field-input" id="fWorkMode"></select></label>
         <label>Decision
           <select class="field-input" id="fDecision">
-            <option value="__all__">الكل</option>
-            <option value="__none__">بدون قرار</option>
+            <option value="__all__">All</option>
+            <option value="__none__">No decision</option>
             <option value="Go">Go</option>
             <option value="Skip">Skip</option>
           </select>
         </label>
         <label>Hard Stop
           <select class="field-input" id="fHardStop">
-            <option value="__all__">الكل</option>
-            <option value="yes">نعم</option>
-            <option value="no">لا</option>
+            <option value="__all__">All</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
           </select>
         </label>
-        <label><span><bdi dir="ltr">Match %</bdi> (الحد الأدنى)</span>
-          <input class="field-input" id="fMin" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0" dir="ltr">
+        <label>Min Match %
+          <input class="field-input" id="fMin" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="0">
         </label>
-        <div class="full"><button type="button" class="btn" id="resetFilters">إعادة ضبط الفلاتر</button></div>
+        <div class="full"><button type="button" class="btn" id="resetFilters">Reset filters</button></div>
       </div>
 
       <div class="sortrow">
         <span class="count" id="count" aria-live="polite"></span>
-        <label>ترتيب
+        <label>Sort
           <select class="field-input" id="sort">
-            <option value="match-desc">Match %&lrm; — الأعلى أولاً</option>
-            <option value="match-asc">Match %&lrm; — الأدنى أولاً</option>
-            <option value="date-desc">Date Found — الأحدث أولاً</option>
-            <option value="date-asc">Date Found — الأقدم أولاً</option>
+            <option value="match-desc">Match % — highest first</option>
+            <option value="match-asc">Match % — lowest first</option>
+            <option value="date-desc">Date Found — newest first</option>
+            <option value="date-asc">Date Found — oldest first</option>
           </select>
         </label>
       </div>
@@ -301,7 +300,7 @@ a.file-link { color: var(--primary); }
   </div>
 
   <div class="state" id="state" role="status" hidden></div>
-  <section class="grid" id="list" aria-label="قائمة الوظائف"></section>
+  <section class="grid" id="list" aria-label="Job list"></section>
 </main>
 
 <dialog id="detail" aria-labelledby="detailTitle">
@@ -311,7 +310,7 @@ a.file-link { color: var(--primary); }
         <h2 id="detailTitle"></h2>
         <div class="sub" id="detailCompany"></div>
       </div>
-      <button type="button" class="btn icon" id="detailClose" aria-label="إغلاق">✕</button>
+      <button type="button" class="btn icon" id="detailClose" aria-label="Close">✕</button>
     </div>
     <div class="sheet-body" id="detailBody"></div>
   </div>
@@ -336,28 +335,28 @@ a.file-link { color: var(--primary); }
   var KNOWN_STATUSES = ['New', 'Needs Input', 'Ready', 'Applied', 'Closed', 'Skipped'];
 
   var T = {
-    loading: 'جارٍ تحميل الوظائف…',
-    network: 'تعذّر الاتصال بالخادم. تحقق من الإنترنت ثم حاول مرة أخرى.',
-    badResponse: 'وصل رد غير متوقع من الخادم. حاول مرة أخرى.',
-    loadFailed: 'تعذّر تحميل الوظائف',
-    retry: 'إعادة المحاولة',
-    emptyAllTitle: 'لا توجد وظائف بعد',
-    emptyAllText: 'تبويب Tracker لا يحتوي على أي وظيفة حالياً.',
-    emptyFilterTitle: 'لا توجد وظائف مطابقة',
-    emptyFilterText: 'غيّر الفلاتر أو كلمات البحث لعرض نتائج.',
-    resetFilters: 'إعادة ضبط الفلاتر',
-    refreshed: 'تم تحديث القائمة',
-    savedGo: 'تم حفظ Decision = Go',
-    savedSkip: 'تم حفظ Decision = Skip',
-    savedClear: 'تم مسح Decision',
-    wait: 'يرجى الانتظار حتى تنتهي العملية الحالية.',
-    openJob: 'فتح الوظيفة',
-    apply: 'تقديم',
-    details: 'تفاصيل',
-    noLink: 'لا يوجد رابط صالح',
-    hardStopTitle: 'استبعاد محتمل (Hard Stop)',
-    confirmTitle: 'سؤال بانتظار تأكيدك — ليس استبعاداً',
-    jobGone: 'لم تعد هذه الوظيفة موجودة في الملف.'
+    loading: 'Loading jobs…',
+    network: 'Could not reach the server. Check your connection and try again.',
+    badResponse: 'Unexpected response from the server. Try again.',
+    loadFailed: 'Could not load jobs',
+    retry: 'Try again',
+    emptyAllTitle: 'No jobs yet',
+    emptyAllText: 'The Tracker tab has no jobs right now.',
+    emptyFilterTitle: 'No matching jobs',
+    emptyFilterText: 'Change the filters or the search terms to see results.',
+    resetFilters: 'Reset filters',
+    refreshed: 'List refreshed',
+    savedGo: 'Saved Decision = Go',
+    savedSkip: 'Saved Decision = Skip',
+    savedClear: 'Decision cleared',
+    wait: 'Please wait until the current operation finishes.',
+    openJob: 'Open job',
+    apply: 'Apply',
+    details: 'Details',
+    noLink: 'No valid link',
+    hardStopTitle: 'Possible exclusion (Hard Stop)',
+    confirmTitle: 'Question awaiting your confirmation — not an exclusion',
+    jobGone: 'This job is no longer in the sheet.'
   };
 
   /* ---------------------------------------------------------------------------
@@ -437,7 +436,7 @@ a.file-link { color: var(--primary); }
     if (opts.text !== undefined && opts.text !== null) {
       if (opts.auto) {
         // Sheet text (English or Arabic) is isolated in <bdi>: its own punctuation and word order
-        // resolve correctly while the block keeps the page's RTL alignment.
+        // resolve correctly while the block keeps the page's LTR alignment.
         var b = document.createElement('bdi');
         b.textContent = String(opts.text);
         n.appendChild(b);
@@ -590,9 +589,9 @@ a.file-link { color: var(--primary); }
     } else {
       named.sort(function (a, b) { return a.localeCompare(b); });
     }
-    var opts = [{ value: ALL, label: 'الكل' }];
+    var opts = [{ value: ALL, label: 'All' }];
     named.forEach(function (v) { opts.push({ value: v, label: v }); });
-    if (values.indexOf('') !== -1) opts.push({ value: NONE, label: '— بدون —' });
+    if (values.indexOf('') !== -1) opts.push({ value: NONE, label: '— None —' });
     return opts;
   }
   function rebuildFilterOptions() {
@@ -648,7 +647,7 @@ a.file-link { color: var(--primary); }
     Object.keys(counts).sort().forEach(function (s) {
       if (s !== '' && KNOWN_STATUSES.indexOf(s) === -1) items.push({ token: s, label: s, n: counts[s] });
     });
-    if (counts['']) items.push({ token: NONE, label: '— بدون —', n: counts[''] });
+    if (counts['']) items.push({ token: NONE, label: '— None —', n: counts[''] });
 
     clear(els.counters);
     items.forEach(function (it) {
@@ -670,7 +669,7 @@ a.file-link { color: var(--primary); }
 
   function renderList() {
     var list = visibleJobs();
-    els.count.textContent = 'عرض ' + list.length + ' من ' + state.jobs.length + ' وظيفة';
+    els.count.textContent = 'Showing ' + list.length + ' of ' + state.jobs.length + ' jobs';
     clear(els.list);
 
     if (!state.jobs.length) {
@@ -866,9 +865,10 @@ a.file-link { color: var(--primary); }
       });
       notes.appendChild(chips);
     }
-    // Notes are mostly Arabic, so the block is RTL. The leading "T50 M26 D5." is isolated as LTR so its
-    // final period stays next to the "5". The text itself is shown unchanged and in full.
-    var notesBox = h('div', { cls: 'notes-text', attrs: { dir: 'rtl' } });
+    // Notes may be English or Arabic, so the block picks its direction from its own text (dir="auto"; the
+    // isolated score prefix below is skipped when it decides). The leading "T50 M26 D5." is isolated as LTR
+    // so its final period stays next to the "5". The text itself is shown unchanged and in full.
+    var notesBox = h('div', { cls: 'notes-text', attrs: { dir: 'auto' } });
     if (job.notes === '') {
       notesBox.textContent = '—';
     } else if (score) {
@@ -958,7 +958,7 @@ a.file-link { color: var(--primary); }
   function updateMeta() {
     if (!state.fetchedAt) { els.updated.textContent = ''; return; }
     var t = new Date(state.fetchedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-    els.updated.textContent = 'آخر قراءة من الملف: ' + t + (state.cached ? ' (من الذاكرة المؤقتة)' : '');
+    els.updated.textContent = 'Last read from the sheet: ' + t + (state.cached ? ' (cached)' : '');
   }
 
   function loadJobs(force) {
@@ -1014,18 +1014,18 @@ a.file-link { color: var(--primary); }
    * ======================================================================== */
   var FILE_TYPES = ['CV', 'Cover Letter'];
   var TF = {
-    title: 'الملفات',
-    loading: 'جارٍ تحميل الملفات…',
-    none: 'لا توجد ملفات مرتبطة بهذه الوظيفة.',
-    outside: 'خارج المجلد',
-    pick: '— اختر ملفاً من المجلد —',
-    emptyFolder: 'لا توجد ملفات في المجلد بعد',
-    paste: 'أو الصق رابط Drive / معرّف الملف',
-    link: 'ربط الملف بالوظيفة',
-    openFolder: 'فتح المجلد في Drive',
-    hint: 'أضف الملف إلى المجلد في Drive ثم اضغط «تحديث» ليظهر في القائمة.',
-    needFile: 'اختر ملفاً من القائمة أو الصق رابطه أولاً.',
-    linked: 'تم ربط الملف بالوظيفة'
+    title: 'Files',
+    loading: 'Loading files…',
+    none: 'No files are linked to this job.',
+    outside: 'Outside folder',
+    pick: '— Pick a file from the folder —',
+    emptyFolder: 'No files in the folder yet',
+    paste: 'Or paste a Drive link / file ID',
+    link: 'Link file to job',
+    openFolder: 'Open folder in Drive',
+    hint: 'Add the file to the folder in Drive, then press “Refresh” so it shows up in the list.',
+    needFile: 'Pick a file from the list or paste its link first.',
+    linked: 'File linked to the job'
   };
 
   /** https URL on google.com or one of its subdomains (Drive / Docs), else null. */
