@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased] — Add a job by link
+
+### Added
+- A box at the top of the app: paste a job's `https://` link and press “Add job”. The link is appended to a new tab `Inbox`
+  (`Date | URL`, created on the first link). Server API: `addJobLink(url)`.
+- Links are accepted only as one `https://` link with a real host name (no IP address, no `user@`, no spaces, at most 2000
+  characters). A link that is already in the Inbox or in the Tracker (`Job URL` / `Apply URL`) is refused (`DUP_URL`).
+- The box works even when the job list fails to load.
+
+### Security
+- The app still never writes a Tracker row, a Status or any Tracker column. The new tab is append-only and the URL cell is
+  written as plain text.
+
+### Upgrade notes
+- No new scopes and no Script Properties: `clasp push` and a new deployment version are enough.
+- The CV pipeline has to read the `Inbox` tab and create the Tracker rows (it owns new rows and IDs). Its skill's "who writes"
+  contract must list the `Inbox` tab; that skill lives outside this repository.
+
 ## [Unreleased] — UI language: English, left-to-right
 
 ### Changed

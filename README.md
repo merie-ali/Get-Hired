@@ -14,6 +14,7 @@ Cover Letter files from a Drive folder. No framework, no build step.
 ## What the app is allowed to change
 - **Tracker tab:** only the `Decision` cell of one job (`Go`, `Skip` or empty), found by ID. Nothing else, ever.
 - **Files tab (V2):** created on the first link; the app only appends rows (`JobID | Type | FileId | Date`).
+- **Inbox tab:** created when the first job link is pasted; the app only appends rows (`Date | URL`). It never adds a Tracker row.
 - **Drive:** read-only (`drive.readonly`). Files are never created, moved, renamed or shared.
 
 ## Setup and deployment
@@ -36,6 +37,10 @@ Cover Letter files from a Drive folder. No framework, no build step.
 
 **Linking a file:** put the CV / cover letter directly in the folder (not in a sub-folder, not as a shortcut), press
 Refresh in the app, open the job → “Files” → pick the type and the file (or paste its Drive link) → “Link file to job”.
+
+**Adding a job:** paste the job's `https://` link in the box at the top of the app and press “Add job”. The link is saved in the
+`Inbox` tab; it shows up in the list once whoever processes the Inbox (the CV pipeline) has added it to the Tracker. A link that is
+already in the Inbox or the Tracker is refused. No re-authorization is needed: the feature only writes to the sheet.
 
 ## Tests
 ```bash

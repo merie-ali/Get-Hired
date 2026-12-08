@@ -17,7 +17,9 @@ Read it before making changes.**
 - Never use row numbers: find rows by ID; map columns by header name from row 1.
 - The only Tracker cell the app writes is **Decision** (`""`, `"Go"`, `"Skip"`, whitelisted on the server). Never write Status or any other column.
 - Write flow: lock → find row by ID → re-check ID → write → return the re-read job. Clear the cache in `finally` on every write attempt.
-- Never touch the tab `Guide`. Never rename headers, reorder columns, change IDs or add columns in Tracker. New data → new tabs (`Files`). The Sheet "Job vacancies" is the single source of truth.
+- Never touch the tab `Guide`. Never rename headers, reorder columns, change IDs or add columns in Tracker. New data → new tabs (`Files`, `Inbox`). The Sheet "Job vacancies" is the single source of truth.
+- Job links pasted in the UI are only **appended** to the tab `Inbox` (`Date | URL`; https only, duplicates refused). The app never adds a
+  Tracker row: Tracker rows and their IDs are created by the CV pipeline when it processes the Inbox.
 - Drive is read-only (`drive.readonly`); files are linked only if they sit directly in the configured folder.
 
 ## Hard rules for the UI

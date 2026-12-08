@@ -32,6 +32,7 @@ because the CV pipeline and the app both depend on it (§12).
 |---|---|---|
 | V1 | counters, cards, filters/search/sort, detail view, Go/Skip/Clear (Decision only), Refresh + short cache | done, tested, deployed |
 | V2 | CV / Cover Letter files from a Drive folder, linked via new tab `Files` | done, tested; ported onto the V1 baseline (§8 Step 1) |
+| V2.1 | add a job by pasting its link; saved in the new tab `Inbox` (the CV pipeline turns Inbox rows into Tracker rows) | done, tested |
 | V3 | CV pipeline **outside the app** (§8 Step 2, §12); the app only gets an optional attach-form preselect | planned |
 
 ## 2. Non-negotiable rules
@@ -79,9 +80,15 @@ dateFound,match,hardStop,decision,status,pkg,notes`) + `hardStopKind`.
 **`Files`** (V2, created on first link): `JobID | Type | FileId | Date`; append-only; `Type` ∈ {`CV`,`Cover Letter`}; Date is a
 real date formatted `yyyy-mm-dd`; several files per job; exact duplicates (job+type+file) refused; no unlink in the UI.
 
+**`Inbox`** (job links, created on first link): `Date | URL`; append-only; `URL` is a plain-text `https://` link. A link that is
+already in `Inbox` or in Tracker (`Job URL` / `Apply URL`, also the hyperlink behind a label) is refused; links are compared
+without the host's case, the `#fragment` and a trailing slash, but a different query string is a different link. Extra columns
+added later (for example `JobID`) are respected. **The app never adds a Tracker row**: new rows and their IDs belong to the CV
+pipeline, which processes the Inbox and may mark or delete the rows it has handled.
+
 ## 4. Server (`Code.gs`)
 
-Layout: 1 CONFIG + `MSG` (English) · 2 `doGet` · 3 public API · 4 Tracker domain · 5 Files domain · 6 generic Sheet helpers ·
+Layout: 1 CONFIG + `MSG` (English) · 2 `doGet` · 3 public API · 4 Tracker domain · 5 Files domain · 5b Inbox domain · 6 generic Sheet helpers ·
 7 cache · 8 response/error helpers · 9 extension notes (the V3 chat notes in the code comments are obsolete). Names ending in `_` are private.
 
 **Public API** — every function returns `{ok:true,…}` or `{ok:false, code, error}` (`error` = safe English text):
@@ -92,15 +99,16 @@ Layout: 1 CONFIG + `MSG` (English) · 2 `doGet` · 3 public API · 4 Tracker dom
 | `setDecision(jobId, decision)` | `{job}` | rule 4; cache cleared in `finally` on **every** attempt, even failed |
 | `getFiles(force)` (V2) | `{links, folder:{url,files[]}, fetchedAt, cached}` | `links[]={jobId,type,fileId,date,name,url,inFolder}`; missing `Files` tab → `[]`, reading never creates it |
 | `linkFile(jobId, type, fileRef)` (V2) | `{link}` | flow below |
+| `addJobLink(url)` | `{link:{date,url}}` | validate (one `https://` link, real host name, no IP / `user@` / spaces, ≤ 2000 chars; rejected, never "fixed") → lock → refuse if Tracker already has it (read-only) → create `Inbox` on first use → refuse if already queued → append `Date | URL` (URL cell formatted as plain text). Tracker is only read; no cache involved |
 
 `doGet` serves `Index` with a title and `addMetaTag('viewport','width=device-width, initial-scale=1')`. `run_(fn)` wraps every
 public function: `appError_(code,msg)` → `{ok:false,code,error}`; anything else is logged and returned as `UNEXPECTED` with a
 generic message (no internals leak). Codes: `NO_SS NO_TRACKER EMPTY_TAB MISSING_HEADER BAD_ID BAD_DECISION NOT_FOUND DUPLICATE
-ID_CHANGED BUSY UNEXPECTED` + V2 `NO_FOLDER BAD_TYPE BAD_FILE_REF NO_FILE FILE_TRASHED SHORTCUT NOT_IN_FOLDER DUP_LINK`.
+ID_CHANGED BUSY UNEXPECTED` + V2 `NO_FOLDER BAD_TYPE BAD_FILE_REF NO_FILE FILE_TRASHED SHORTCUT NOT_IN_FOLDER DUP_LINK` + job links `BAD_URL DUP_URL`.
 
 **Mechanisms to preserve**
 - `getContext_(sheet, fields)`: row 1 → header→index map; `MISSING_HEADER`/`EMPTY_TAB` (English, naming the tab); first duplicate header wins.
-  Used for Tracker, Files.
+  Used for Tracker, Files, Inbox.
 - `findRowById_` reads only the ID column; explicit `NOT_FOUND`/`DUPLICATE`.
 - Whitelist validation (`normalizeId_`, `normalizeDecision_`, `normalizeFileType_`): reject, never "fix".
 - Lock: `getScriptLock().tryLock(10000)`, failure → `BUSY`; writes only under the lock.
@@ -175,6 +183,13 @@ error toast, no call; button locked while saving (double-click = one request); f
 use the server `url` only if `https` on a `*.google.com` host, else rebuild `https://drive.google.com/open?id=<validated id>`,
 else show the name unlinked. The "open folder" link is shown only under the same https + `*.google.com` rule. On phones the file row shows type + date first, name below.
 
+**Job links module:** `<form id="addJob">` at the top of `<main>`, outside `#controls`, so it also works when the list fails to
+load: one text box (`dir=ltr`), "Add job", and a hint that the link goes to the `Inbox` tab. It wires itself and uses only `Api`,
+`toast` and `T` from the core. Client check: `safeHttpsUrl` on the trimmed text, else an error toast and no call. Then
+`addJobLink(text as typed, trimmed)`; the server validates again. One request at a time (button disabled while saving; Enter twice =
+one request). Success clears the box and toasts "Link added to the Inbox tab."; any error keeps the text and shows the server message.
+The list is not reloaded: the job shows up after the pipeline has processed the Inbox into Tracker.
+
 **Bugs found and fixed — keep them fixed**
 - Bidi (found while the UI was RTL): English text in RTL cards was left-aligned and `Match %` rendered as `% Match` → `<bdi>`
   isolation (`auto:true`, `setBidiText` for dialog title/company), LTR isolation of the Notes score lead. The UI is LTR now, so
@@ -189,7 +204,7 @@ else show the name unlinked. The "open folder" link is shown only under the same
 ## 6. Testing
 
 Two suites, fake data only (`Company 7`, `CV - Jane Doe.pdf`, a made-up city), in `tests/`, not in the Apps Script project.
-- **Server** (`node tests/server.test.js src/Code.gs`, ~45 tests): `Code.gs` runs in a Node `vm` with in-memory mocks —
+- **Server** (`node tests/server.test.js src/Code.gs`, ~55 tests): `Code.gs` runs in a Node `vm` with in-memory mocks —
   `SpreadsheetApp` (Tracker; a **Guide** tab behind a `Proxy` that counts any access; optional `Files` tab; `insertSheet`,
   `getNumSheets`; rich-text links), `CacheService` (rejects values > 100 KB), `LockService`, `PropertiesService`, `Session`,
   `Utilities`, `DriveApp` (folders, parents, trashed), `console`. Covers: header mapping (reordered/extra columns, missing
@@ -199,8 +214,11 @@ Two suites, fake data only (`Company 7`, `CV - Jane Doe.pdf`, a made-up city), i
   100 KB, emoji pairs intact, expiry, force, invalidation); no internals leaked; V2: `getFiles` never creates the tab, `linkFile`
   happy path, every refusal leaves the spreadsheet unchanged, Tracker snapshot equality, 300-file cap, Script Property
   override, Drive down ≠ V1 broken, shortcuts refused and (like trashed files) kept out of the picker — the Drive mock
-  returns both from `folder.getFiles()` on purpose. *Gotcha:* arrays from the `vm` realm fail `deepStrictEqual` → compare via `JSON.stringify`.
-- **UI** (`node tests/ui.test.js src/Index.html tests/screens`, ~33 tests): headless Chrome via Playwright with a **stubbed
+  returns both from `folder.getFiles()` on purpose; job links: `addJobLink` creates `Inbox` once and appends one row, only the
+  `Inbox` tab is written (never Tracker or Guide), ordinary links accepted, non-https / IP / `user@` / spaces / over-long / non-string
+  rejected with nothing written, duplicates (in `Inbox`, or in Tracker via `Job URL`, `Apply URL` or the hyperlink behind a label)
+  refused, `BUSY`, lock released after every outcome, extra or reordered `Inbox` columns respected, missing `URL` header named, no Drive needed. *Gotcha:* arrays from the `vm` realm fail `deepStrictEqual` → compare via `JSON.stringify`.
+- **UI** (`node tests/ui.test.js src/Index.html tests/screens`, ~40 tests): headless Chrome via Playwright with a **stubbed
   `google.script.run`** (`addInitScript` Proxy supporting `withSuccessHandler/withFailureHandler`; answers from `window.__srv`
   with switches `failNext`, `failIds`, `failFilesNext`, `failLink`, `delay`; logs every call in `window.__calls`). Covers:
   loading → cards; counters and default sort; XSS payloads never become markup; https-only links with `rel`; badges; every
@@ -208,7 +226,9 @@ Two suites, fake data only (`Company 7`, `CV - Jane Doe.pdf`, a made-up city), i
   update from the returned job; busy lock and failed-save toast; detail view (16 fields, Notes, chips, callouts, closing);
   Refresh forces a re-read; load error + Retry; mobile layout (no overflow, `lang=en dir=ltr`, title left of Refresh, 44 px, filter toggle); Notes direction follows the text (Arabic RTL, English LTR); no HTML-string APIs in
   the source; V2: files load once with jobs, newest-per-type buttons, Files section, linking, pasted link wins, empty input,
-  refusals, double-click guard, hostile file names/URLs, folder-link host check, Files failure ≠ jobs broken (+ Retry), Refresh re-reads files, mobile.
+  refusals, double-click guard, hostile file names/URLs, folder-link host check, Files failure ≠ jobs broken (+ Retry), Refresh re-reads files, mobile; job links: the form shows even when the list fails, a valid link is sent
+  once as typed (Enter works, nothing else is called), non-https text never reaches the server, server refusals keep the text and unlock the
+  button, double click = one request, the pasted text never becomes markup, mobile layout (top of the page, one row, 44 px).
   Screenshots (mobile/desktop × light/dark) go to the git-ignored `tests/screens/` and are reviewed by eye.
   Setup and commands: `TESTING.md` (`npm install`, `npm test`; `playwright-core` drives the installed Chrome, override
   with `CHROME_PATH`).
@@ -300,6 +320,9 @@ the items below breaks one side, so change them on both sides together. Placehol
   `drive.readonly` and links only direct children. File names: `<ID>-<Position>-<Company>_Long.docx`, `_OnePage.docx`,
   `_Design.pdf`.
 - **`Files` tab headers:** `JobID | Type | FileId | Date`, written only by the app (`linkFile`); `Type` ∈ {`CV`, `Cover Letter`}.
+- **`Inbox` tab headers:** `Date | URL`, written only by the app (`addJobLink`), one appended row per pasted job link. The app never
+  creates Tracker rows or IDs; the pipeline reads the Inbox and creates them. **The `cv-pipeline` skill's "who writes" entry must
+  list `Inbox` as well** (it lives outside this repository).
 - New data → new tabs; the `Guide` tab is never touched.
 
 ## Appendix — the original V1 prompt (verbatim; only the Sheet ID → `<SHEET_ID>` and the time zone → `<TIME_ZONE>` were replaced; two lines were later edited to match the decisions above: the "mirrors a master file" sentence was removed and the V3 line was replaced)
