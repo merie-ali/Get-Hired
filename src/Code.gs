@@ -6,12 +6,16 @@
  * Rules this file enforces:
  *   - Tracker columns are located by the header text in row 1, never by position.
  *   - Rows are located by ID, never by row number (the Sheet may be sorted or filtered).
- *   - In Tracker the ONLY thing ever written is one Decision cell: "Go", "Skip" or empty.
- *     Status and every other Tracker column are read-only. The "Guide" tab is never touched.
+ *   - In Tracker only two columns are ever written, one cell at a time: Decision ("Go", "Skip" or empty) and
+ *     Status (one of CONFIG.STATUSES). Every other column is read-only; "Guide" and "Archive" are never touched.
+ *   - Decision = Skip sets Status = Skipped, and undoing the Skip sets it back to New (statusAfterDecision_).
+ *     The app applies the rule when it writes Decision; an installable edit trigger applies it to edits made by hand.
  *   - Tracker headers, column order and IDs are never changed; no columns are added.
  *   - V2 data lives in a NEW tab "Files" (JobID | Type | FileId | Date). The app only appends rows to it.
  *   - Job links pasted in the UI go to a NEW tab "Inbox" (Date | URL). The app only appends rows to it; whoever
  *     processes the Inbox creates the Tracker rows and their IDs. The app never adds a Tracker row.
+ *   - Open questions are read from Notes ("Q1: ..."), the owner's answers go to a NEW tab "Answers" (one row per job and
+ *     question). The app appends rows there and updates Answer / Answered On; it never deletes a row or writes Notes.
  *   - Drive is read-only (scope drive.readonly): files are never created, moved, renamed or shared.
  *     A file can be linked only if it sits directly inside the configured Drive folder
  *     (not in a sub-folder, not trashed, not a shortcut).
@@ -19,10 +23,12 @@
  * Layout of this file:
  *   1. CONFIG and UI messages
  *   2. Web app entry point (doGet)
- *   3. Public API called from the browser (getJobs, setDecision, getFiles, linkFile, addJobLink)
+ *   3. Public API called from the browser (getJobs, setDecision, setStatus, saveAnswer, getFiles, linkFile, addJobLink)
+ *   3b. Edit trigger and functions the owner runs from the editor (onTrackerEdit, installTriggers, reconcileSkipped)
  *   4. Tracker domain logic (read rows, find by ID, build job objects)
  *   5. Files domain logic (V2: Drive folder, "Files" tab, link validation)
  *   5b. Inbox domain logic (job links pasted in the UI, "Inbox" tab)
+ *   5c. Questions and answers (questions in Notes, "Answers" tab)
  *   6. Generic Sheet helpers (also reusable for the Chat tab in V3)
  *   7. Cache helpers
  *   8. Response and error helpers
@@ -66,6 +72,11 @@ var CONFIG = {
   // Accepted by setDecision. Empty string means "clear".
   DECISIONS: ['Go', 'Skip'],
 
+  // Accepted by setStatus; the same six values as the dropdown in the Sheet and KNOWN_STATUSES in Index.html.
+  STATUSES: ['New', 'Needs Input', 'Ready', 'Applied', 'Closed', 'Skipped'],
+
+  EDIT_HANDLER: 'onTrackerEdit',          // handler of the installable edit trigger (installTriggers)
+
   // V2: CV and cover-letter files.
   FILES: {
     SHEET: 'Files',                       // NEW tab, created on the first link. Never part of Tracker.
@@ -89,13 +100,24 @@ var CONFIG = {
     MAX_URL_CHARS: 2000
   },
 
+  // The owner's answers to the questions in Notes, one row per (JobID, QID). If a key is there twice, the lowest row
+  // of the tab (the newest) wins.
+  ANSWERS: {
+    SHEET: 'Answers',                     // NEW tab, created on the first answer. Never part of Tracker.
+    // client key -> header text. Order here = column order when the tab is created.
+    FIELDS: { jobId: 'JobID', qid: 'QID', question: 'Question', answer: 'Answer', answeredOn: 'Answered On' },
+    TEXT_FIELDS: ['question', 'answer'],  // plain-text cells, so "=1+1" is stored as typed and never runs as a formula
+    MAX_CHARS: 4000
+  },
+
   CACHE: {
-    KEY: 'tracker:jobs:v1',
+    KEY: 'tracker:jobs:v2',
     TTL_SEC: 60,          // short on purpose: edits made directly in the Sheet appear within a minute
     CHUNK_CHARS: 30000    // CacheService allows ~100 KB per value; Arabic text is 2-3 bytes per char
   },
 
-  LOCK_WAIT_MS: 10000
+  LOCK_WAIT_MS: 10000,
+  TRIGGER_LOCK_WAIT_MS: 30000             // nobody is waiting on the screen for the edit trigger
 };
 
 // Messages shown in the UI (English).
@@ -106,6 +128,8 @@ var MSG = {
   MISSING_HEADER: function (h, tab) { return 'The column "' + h + '" is missing from the first row of the "' + tab + '" tab.'; },
   BAD_ID: 'The job ID is not valid.',
   BAD_DECISION: 'Invalid Decision value. Allowed: Go, Skip or empty.',
+  BAD_STATUS: 'Invalid Status value. Allowed: ' + CONFIG.STATUSES.join(', ') + '.',
+  STALE_STATUS: function (s) { return 'The Status was changed in the sheet in the meantime (now: ' + (s || 'empty') + '). Your change was not saved.'; },
   NOT_FOUND: function (id) { return 'Job "' + id + '" was not found. It may have been deleted or its ID changed. Press Refresh and try again.'; },
   DUPLICATE: function (id) { return 'The ID "' + id + '" appears more than once in the Tracker tab. Writing was stopped to protect your data; fix the duplicate in the sheet first.'; },
   ID_CHANGED: 'The row order changed during the operation, so nothing was modified. Press Refresh and try again.',
@@ -124,7 +148,12 @@ var MSG = {
 
   // Job links (Inbox)
   BAD_URL: 'This is not a valid job link. Paste the full link, starting with https://.',
-  DUP_URL: 'This job link is already in the Inbox or in the Tracker.'
+  DUP_URL: 'This job link is already in the Inbox or in the Tracker.',
+
+  // Questions and answers
+  BAD_QID: 'The question number is not valid.',
+  BAD_ANSWER: 'The answer is not valid. Write plain text, at most ' + CONFIG.ANSWERS.MAX_CHARS + ' characters.',
+  QUESTION_GONE: function (q) { return 'Question ' + q + ' is no longer in the Notes of this job, so the answer was not saved.'; }
 };
 
 /* =============================================================================
@@ -148,19 +177,22 @@ function doGet() {
 /**
  * Returns every job in Tracker.
  * @param {boolean} forceRefresh true = skip the cache and re-read the Sheet (Refresh button)
- * @return {{ok:boolean, jobs?:Object[], fetchedAt?:number, cached?:boolean, error?:string}}
+ * @return {{ok:boolean, jobs?:Object[], answersError?:string, fetchedAt?:number, cached?:boolean, error?:string}}
+ *   answersError = why the "Answers" tab could not be read ('' = no problem); the jobs are still returned
  */
 function getJobs(forceRefresh) {
   return run_(function () {
     var r = cachedRead_(CONFIG.CACHE.KEY, forceRefresh === true, function () {
-      return { jobs: readAllJobs_() };
+      var jobs = readAllJobs_();
+      return { answersError: attachQuestions_(jobs), jobs: jobs };
     });
-    return ok_({ jobs: r.data.jobs, fetchedAt: r.data.fetchedAt, cached: r.cached });
+    return ok_({ jobs: r.data.jobs, answersError: r.data.answersError, fetchedAt: r.data.fetchedAt, cached: r.cached });
   });
 }
 
 /**
- * Writes the Decision cell of ONE job, found by ID.
+ * Writes the Decision cell of ONE job, found by ID, and its Status cell when the Skip rule asks for it
+ * (Skip -> Skipped, Skip undone -> New; see statusAfterDecision_). Any other Status is left alone.
  * @param {string} jobId    e.g. "J007"
  * @param {string} decision "Go", "Skip" or "" (clear). Anything else is rejected.
  * @return {{ok:boolean, job?:Object, error?:string}} the updated job, re-read from the Sheet
@@ -170,32 +202,75 @@ function setDecision(jobId, decision) {
     var id = normalizeId_(jobId);
     var value = normalizeDecision_(decision);
 
-    var lock = LockService.getScriptLock();
-    if (!lock.tryLock(CONFIG.LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+    return withJobRow_(id, function (sheet, ctx, row, live) {
+      var status = statusAfterDecision_(value, live('status'));
 
-    try {
-      var sheet = getTrackerSheet_();
-      var ctx = getContext_(sheet, CONFIG.TRACKER.FIELDS);
-
-      var row = findRowById_(sheet, ctx, id);      // reads the ID column only
-
-      // Re-check right before writing: the Sheet may have been sorted since we looked.
-      var idNow = String(sheet.getRange(row, ctx.col.id + 1).getDisplayValue()).trim();
-      if (idNow !== id) throw appError_('ID_CHANGED', MSG.ID_CHANGED);
-
-      var cell = sheet.getRange(row, ctx.col.decision + 1);   // the one and only cell we write
+      var cell = sheet.getRange(row, ctx.col.decision + 1);
       if (value === '') {
         cell.clearContent();
       } else {
         cell.setValue(value);
       }
+      if (status !== null) sheet.getRange(row, ctx.col.status + 1).setValue(status);
       SpreadsheetApp.flush();
 
-      return ok_({ job: readJobs_(sheet, ctx, row, 1)[0] });
-    } finally {
-      cacheClear_(CONFIG.CACHE.KEY);   // invalidate on every write attempt, even a failed one
-      lock.releaseLock();
-    }
+      return ok_({ job: freshJob_(sheet, ctx, row) });
+    });
+  });
+}
+
+/**
+ * Writes the Status cell of ONE job, found by ID, unless somebody changed it since the page read it.
+ * @param {string} jobId           e.g. "J007"
+ * @param {string} newStatus       one of CONFIG.STATUSES. Anything else is rejected.
+ * @param {string} expectedCurrent the Status the page is showing ("" = empty)
+ * @return {{ok:boolean, job?:Object, reason?:string, current?:string, error?:string}} the updated job, or
+ *   { ok:false, reason:'stale', current, job } when the cell no longer holds expectedCurrent (nothing is written)
+ */
+function setStatus(jobId, newStatus, expectedCurrent) {
+  return run_(function () {
+    var id = normalizeId_(jobId);
+    var value = normalizeStatus_(newStatus);
+
+    return withJobRow_(id, function (sheet, ctx, row, live) {
+      var current = live('status');
+      if (typeof expectedCurrent !== 'string' || expectedCurrent.trim() !== current) {
+        return {
+          ok: false, code: 'STALE', reason: 'stale', current: current, error: MSG.STALE_STATUS(current),
+          job: freshJob_(sheet, ctx, row)
+        };
+      }
+
+      sheet.getRange(row, ctx.col.status + 1).setValue(value);
+      SpreadsheetApp.flush();
+      return ok_({ job: freshJob_(sheet, ctx, row) });
+    });
+  });
+}
+
+/**
+ * Saves the owner's answer to one question of a job in the "Answers" tab: updates the row of (jobId, qid), or appends one.
+ * Notes and Status are never written.
+ * @param {string} jobId e.g. "J007"
+ * @param {string} qid   e.g. "Q2"; the question must still be in the Notes of the job
+ * @param {string} text  the answer, at most CONFIG.ANSWERS.MAX_CHARS characters. Empty clears the answer and keeps the row.
+ * @return {{ok:boolean, questions?:Object[], reason?:string, job?:Object, error?:string}} the job's fresh questions, or
+ *   { ok:false, reason:'gone', job } when the question is no longer in Notes (nothing is written)
+ */
+function saveAnswer(jobId, qid, text) {
+  return run_(function () {
+    var id = normalizeId_(jobId);
+    var q = normalizeQid_(qid);
+    var answer = normalizeAnswer_(text);
+
+    return withJobRow_(id, function (sheet, ctx, row, live) {
+      var question = parseNotes_(live('notes')).questions.filter(function (x) { return x.qid === q; })[0];
+      if (!question) {
+        return { ok: false, code: 'GONE', reason: 'gone', error: MSG.QUESTION_GONE(q), job: freshJob_(sheet, ctx, row) };
+      }
+      writeAnswer_(id, question, answer);
+      return ok_({ questions: freshJob_(sheet, ctx, row).questions });
+    });
   });
 }
 
@@ -316,6 +391,72 @@ function addJobLink(rawUrl) {
 }
 
 /* =============================================================================
+ * 3b. EDIT TRIGGER AND FUNCTIONS THE OWNER RUNS FROM THE EDITOR
+ *     Their names have no "_" because the editor's Run menu hides private functions. The page never calls them.
+ *     Errors are thrown, not returned, so they show up in the editor and in the Executions log.
+ * ========================================================================== */
+
+/**
+ * Run ONCE from the editor: installs the edit trigger. Running it again changes nothing.
+ * It needs the script.scriptapp permission, which Google asks for on the first run.
+ * @return {{installed:boolean}} false = the trigger was already there
+ */
+function installTriggers() {
+  var exists = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === CONFIG.EDIT_HANDLER; });
+  if (!exists) ScriptApp.newTrigger(CONFIG.EDIT_HANDLER).forSpreadsheet(getSpreadsheet_()).onEdit().create();
+  console.log(exists ? 'The edit trigger was already installed. Nothing changed.' : 'The edit trigger is installed.');
+  return { installed: !exists };
+}
+
+/**
+ * Installable edit trigger: applies the Skip rule to Decision cells edited by hand in Tracker (typing, paste,
+ * fill-down, Delete). Script writes do not fire it, so setDecision applies the same rule itself.
+ * Only the edited rows are looked at: a Status changed on purpose after a Skip is never overwritten.
+ */
+function onTrackerEdit(e) {
+  var range = e && e.range;
+  if (!range || typeof range.getSheet !== 'function') return;         // started by hand, not by an edit
+  var sheet = range.getSheet();
+  if (sheet.getName() !== CONFIG.TRACKER.SHEET) return;
+
+  var ctx = getContext_(sheet, CONFIG.TRACKER.FIELDS);
+  var decisionCol = ctx.col.decision + 1;
+  if (decisionCol < range.getColumn() || decisionCol >= range.getColumn() + range.getNumColumns()) return;
+
+  // An edit event identifies rows only by position, so the values are read live under the lock (never e.value).
+  var first = Math.max(range.getRow(), 2);                            // row 1 is the header
+  var last = range.getRow() + range.getNumRows() - 1;
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.TRIGGER_LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+  try {
+    applySkipRule_(sheet, ctx, first, Math.min(last, sheet.getLastRow()) - first + 1, false);
+  } finally {
+    cacheClear_(CONFIG.CACHE.KEY);
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Manual one-off backfill, run from the editor: sets Status = Skipped on every job whose Decision is Skip.
+ * Never called automatically, because a Status may have been changed on purpose after the Skip.
+ * @return {{count:number, ids:string[]}} the jobs that were changed
+ */
+function reconcileSkipped() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+  try {
+    var sheet = getTrackerSheet_();
+    var ids = applySkipRule_(sheet, getContext_(sheet, CONFIG.TRACKER.FIELDS), 2, sheet.getLastRow() - 1, true);
+    console.log('reconcileSkipped: ' + ids.length + ' job(s) changed' + (ids.length ? ': ' + ids.join(', ') : '.'));
+    return { count: ids.length, ids: ids };
+  } finally {
+    cacheClear_(CONFIG.CACHE.KEY);
+    lock.releaseLock();
+  }
+}
+
+/* =============================================================================
  * 4. TRACKER DOMAIN LOGIC
  * ========================================================================== */
 
@@ -323,6 +464,66 @@ function getTrackerSheet_() {
   var sheet = getSpreadsheet_().getSheetByName(CONFIG.TRACKER.SHEET);
   if (!sheet) throw appError_('NO_TRACKER', MSG.NO_TRACKER);
   return sheet;
+}
+
+/**
+ * The write flow shared by every change to one job: lock -> find the row by ID -> read that row again and re-check
+ * its ID (the Sheet may have been sorted since) -> fn(sheet, ctx, row, live). live(key) is the cell text just read.
+ * The job cache is cleared on every attempt, even a failed one, and the lock is always released.
+ */
+function withJobRow_(id, fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+
+  try {
+    var sheet = getTrackerSheet_();
+    var ctx = getContext_(sheet, CONFIG.TRACKER.FIELDS);
+    var row = findRowById_(sheet, ctx, id);      // reads the ID column only
+
+    var cells = sheet.getRange(row, 1, 1, ctx.lastCol).getDisplayValues()[0];
+    var live = function (key) { return String(cells[ctx.col[key]]).trim(); };
+    if (live('id') !== id) throw appError_('ID_CHANGED', MSG.ID_CHANGED);
+
+    return fn(sheet, ctx, row, live);
+  } finally {
+    cacheClear_(CONFIG.CACHE.KEY);
+    lock.releaseLock();
+  }
+}
+
+/** The Skip rule: the Status a job gets after its Decision changed, or null when Status stays as it is. */
+function statusAfterDecision_(decision, status) {
+  decision = String(decision || '').trim();
+  status = String(status || '').trim();
+  if (decision === 'Skip' && status !== 'Skipped') return 'Skipped';
+  if (decision !== 'Skip' && status === 'Skipped') return 'New';      // Skip undone: the pipeline ignores Skipped rows
+  return null;
+}
+
+/**
+ * Applies the Skip rule to a block of rows, reading their live values and writing only the Status cells that change.
+ * skippedOnly = true leaves rows alone whose Decision is not Skip. Rows without an ID are not jobs. Call under the lock.
+ * @return {string[]} the IDs that were changed
+ */
+function applySkipRule_(sheet, ctx, firstRow, numRows, skippedOnly) {
+  var changed = [];
+  if (numRows < 1) return changed;
+
+  sheet.getRange(firstRow, 1, numRows, ctx.lastCol).getDisplayValues().forEach(function (cells, i) {
+    var id = String(cells[ctx.col.id]).trim();
+    var status = statusAfterDecision_(cells[ctx.col.decision], cells[ctx.col.status]);
+    if (!id || status === null || (skippedOnly && status !== 'Skipped')) return;
+
+    var row = firstRow + i;
+    if (String(sheet.getRange(row, ctx.col.id + 1).getDisplayValue()).trim() !== id) {
+      console.warn('Skip rule: the rows moved, ' + id + ' was left unchanged.');
+      return;
+    }
+    sheet.getRange(row, ctx.col.status + 1).setValue(status);
+    changed.push(id);
+  });
+  if (changed.length) SpreadsheetApp.flush();
+  return changed;
 }
 
 function readAllJobs_() {
@@ -343,6 +544,13 @@ function readJobs_(sheet, ctx, firstRow, numRows) {
     if (job.id) jobs.push(job);
   }
   return jobs;
+}
+
+/** One job re-read from the Sheet after a write, complete with its questions. */
+function freshJob_(sheet, ctx, row) {
+  var jobs = readJobs_(sheet, ctx, row, 1);
+  attachQuestions_(jobs);
+  return jobs[0];
 }
 
 function rowToJob_(row, ctx, links, i) {
@@ -409,6 +617,12 @@ function normalizeDecision_(decision) {
   if (decision === null || decision === undefined || decision === '') return '';
   if (typeof decision === 'string' && CONFIG.DECISIONS.indexOf(decision) !== -1) return decision;
   throw appError_('BAD_DECISION', MSG.BAD_DECISION);
+}
+
+/** Whitelist: one of the six Status values. Everything else (also empty) is rejected, not "fixed". */
+function normalizeStatus_(status) {
+  if (typeof status === 'string' && CONFIG.STATUSES.indexOf(status) !== -1) return status;
+  throw appError_('BAD_STATUS', MSG.BAD_STATUS);
 }
 
 /** 1-based row number of the job with this ID. Reads only the ID column. */
@@ -585,6 +799,161 @@ function isUrlQueued_(sheet, ctx, key) {
   if (lastRow < 2) return false;
   var urls = sheet.getRange(2, ctx.col.url + 1, lastRow - 1, 1).getDisplayValues();
   return urls.some(function (r) { return urlKey_(r[0]) === key; });
+}
+
+/* =============================================================================
+ * 5c. QUESTIONS AND ANSWERS (questions in Notes, the owner's answers in the "Answers" tab)
+ * ========================================================================== */
+
+function answersHeaders_() {
+  return Object.keys(CONFIG.ANSWERS.FIELDS).map(function (k) { return CONFIG.ANSWERS.FIELDS[k]; });
+}
+
+/**
+ * Splits Notes into questions (one per line: "Q1: ...") and everything else.
+ * The pattern is ^\s*Q(\d+)\s*[:：.)]\s*(.+?)\s*$, applied to the trimmed line.
+ * A number that appears twice is a question once; the repeated line stays visible in otherNotes.
+ * @return {{questions: {qid:string, text:string}[], otherNotes: string}}
+ */
+function parseNotes_(notes) {
+  var seen = Object.create(null);
+  var questions = [];
+  var other = [];
+  String(notes || '').split(/\r\n|\r|\n/).forEach(function (line) {
+    var m = /^Q(\d+)\s*[:：.)]\s*(.+)$/.exec(line.trim());
+    if (m && !seen[m[1]]) {
+      seen[m[1]] = true;
+      questions.push({ qid: 'Q' + m[1], text: m[2] });
+    } else {
+      other.push(line);
+    }
+  });
+  return { questions: questions, otherNotes: other.join('\n').trim() };
+}
+
+/**
+ * Adds `questions` and `otherNotes` to each job. A question is
+ *   open     - in Notes, no answer yet
+ *   answered - in Notes, with an answer that has not been used yet (it can still be edited)
+ *   resolved - no longer in Notes, only its row in "Answers" is left (history)
+ * A problem with the "Answers" tab must never break loading or a finished write, so it is returned as a message.
+ * @return {string} '' or why the answers could not be read
+ */
+function attachQuestions_(jobs) {
+  var answers = Object.create(null);
+  var error = '';
+  try {
+    answers = readAnswers_();
+  } catch (err) {
+    if (!(err && err.isAppError)) console.error(err && err.stack ? err.stack : String(err));
+    error = err && err.isAppError ? err.message : MSG.UNEXPECTED;
+  }
+
+  jobs.forEach(function (job) {
+    var parsed = parseNotes_(job.notes);
+    var saved = answers[job.id] || Object.create(null);
+    var asked = Object.create(null);
+
+    job.otherNotes = parsed.otherNotes;
+    job.questions = parsed.questions.map(function (q) {
+      var a = saved[q.qid];
+      asked[q.qid] = true;
+      return a && a.answer !== ''
+        ? { qid: q.qid, text: q.text, answer: a.answer, answeredOn: a.answeredOn, state: 'answered' }
+        : { qid: q.qid, text: q.text, answer: '', answeredOn: '', state: 'open' };
+    });
+    Object.keys(saved).forEach(function (qid) {
+      if (asked[qid]) return;
+      var a = saved[qid];
+      job.questions.push({ qid: qid, text: a.question, answer: a.answer, answeredOn: a.answeredOn, state: 'resolved' });
+    });
+  });
+  return error;
+}
+
+/** Rows of the "Answers" tab as answers[jobId][qid]. A missing tab means no answers yet; reading never creates it. */
+function readAnswers_() {
+  var out = Object.create(null);
+  var sheet = getSpreadsheet_().getSheetByName(CONFIG.ANSWERS.SHEET);
+  if (!sheet || sheet.getLastRow() < 2) return out;
+
+  var ctx = getContext_(sheet, CONFIG.ANSWERS.FIELDS);
+  sheet.getRange(2, 1, sheet.getLastRow() - 1, ctx.lastCol).getDisplayValues().forEach(function (row) {
+    var a = {};
+    Object.keys(CONFIG.ANSWERS.FIELDS).forEach(function (k) { a[k] = String(row[ctx.col[k]]).trim(); });
+    if (!a.jobId || !a.qid) return;
+    if (!out[a.jobId]) out[a.jobId] = Object.create(null);
+    out[a.jobId][a.qid] = a;                                  // a later row replaces an earlier one: the lowest row wins
+  });
+  return out;
+}
+
+/** Updates the Answer and Answered On cells of (jobId, question.qid), or appends the row. Call under the lock. */
+function writeAnswer_(jobId, question, answer) {
+  var tab = CONFIG.ANSWERS.SHEET;
+  if (answer === '' && !getSpreadsheet_().getSheetByName(tab)) return;       // nothing to clear
+
+  var sheet = getOrCreateTab_(tab, answersHeaders_());
+  var ctx = getContext_(sheet, CONFIG.ANSWERS.FIELDS);
+  var row = findAnswerRow_(sheet, ctx, jobId, question.qid);
+
+  if (row !== -1) {
+    var answerCell = sheet.getRange(row, ctx.col.answer + 1);
+    var dateCell = sheet.getRange(row, ctx.col.answeredOn + 1);
+    if (answer === '') {
+      answerCell.clearContent();
+      dateCell.clearContent();
+    } else {
+      answerCell.setNumberFormat('@').setValue(answer);
+      dateCell.setValue(new Date()).setNumberFormat('yyyy-mm-dd');
+    }
+  } else if (answer !== '') {
+    appendAnswer_(sheet, ctx, jobId, question, answer);
+  }
+  SpreadsheetApp.flush();
+}
+
+function appendAnswer_(sheet, ctx, jobId, question, answer) {
+  var r = sheet.getLastRow() + 1;
+  if (r > sheet.getMaxRows()) sheet.insertRowAfter(sheet.getMaxRows());
+
+  // Plain text before the value is written. The first answer formats the whole column, for rows edited by hand later.
+  CONFIG.ANSWERS.TEXT_FIELDS.forEach(function (k) {
+    sheet.getRange(r, ctx.col[k] + 1, r === 2 ? sheet.getMaxRows() - 1 : 1, 1).setNumberFormat('@');
+  });
+
+  var row = [];
+  for (var i = 0; i < ctx.lastCol; i++) row.push('');
+  row[ctx.col.jobId] = jobId;
+  row[ctx.col.qid] = question.qid;
+  row[ctx.col.question] = question.text;
+  row[ctx.col.answer] = answer;
+  row[ctx.col.answeredOn] = new Date();
+  sheet.getRange(r, 1, 1, ctx.lastCol).setValues([row]);
+  sheet.getRange(r, ctx.col.answeredOn + 1).setNumberFormat('yyyy-mm-dd');
+}
+
+/** 1-based row of this job and question in "Answers", or -1. The lowest row wins, as in readAnswers_. */
+function findAnswerRow_(sheet, ctx, jobId, qid) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return -1;
+  var values = sheet.getRange(2, 1, lastRow - 1, ctx.lastCol).getDisplayValues();
+  for (var i = values.length - 1; i >= 0; i--) {
+    if (String(values[i][ctx.col.jobId]).trim() === jobId && String(values[i][ctx.col.qid]).trim() === qid) return i + 2;
+  }
+  return -1;
+}
+
+function normalizeQid_(qid) {
+  if (typeof qid === 'string' && /^Q\d{1,9}$/.test(qid)) return qid;
+  throw appError_('BAD_QID', MSG.BAD_QID);
+}
+
+/** Any text up to MAX_CHARS after trimming ('' = clear). Too long or not a string is rejected, not cut. */
+function normalizeAnswer_(text) {
+  var s = (typeof text === 'string') ? text.replace(/\r\n?/g, '\n').trim() : null;
+  if (s !== null && s.length <= CONFIG.ANSWERS.MAX_CHARS) return s;
+  throw appError_('BAD_ANSWER', MSG.BAD_ANSWER);
 }
 
 /* =============================================================================
