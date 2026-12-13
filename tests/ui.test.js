@@ -59,15 +59,24 @@ const FILES = {
 const STUB = (jobs, files) => `
 (function(){
   window.__calls = [];
-  window.__srv = { jobs: ${JSON.stringify(jobs)}, files: ${JSON.stringify(files)}, folderUrl: ${JSON.stringify(FOLDER_URL)}, delay: 120, failNext: false, failIds: {}, failFilesNext: false, failLink: false, failAdd: false, inbox: [] };
+  window.__srv = { jobs: ${JSON.stringify(jobs)}, files: ${JSON.stringify(files)}, folderUrl: ${JSON.stringify(FOLDER_URL)}, delay: 120, failNext: false, failIds: {}, failFilesNext: false, failLink: false, failAdd: false, inbox: [], failStatus: false };
   function fileIdOf(ref) {
     ref = String(ref || '').trim();
     var m = ref.match(/\\/d\\/([A-Za-z0-9_-]{10,})/) || ref.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
     if (m) return m[1];
     return /^[A-Za-z0-9_-]{10,}$/.test(ref) ? ref : '';
   }
+  // What the server returns for a job.
+  function view(j) { return JSON.parse(JSON.stringify(j)); }
   function handle(name, args) {
     var s = window.__srv;
+    if (name === 'setStatus') {
+      if (s.failStatus) return { ok: false, code: 'BUSY', error: 'The sheet is busy (test).' };
+      var sj = s.jobs.find(function (x) { return x.id === args[0]; });
+      if (sj.status !== args[2]) return { ok: false, code: 'STALE', reason: 'stale', current: sj.status, error: 'The Status was changed in the sheet (test).', job: view(sj) };
+      sj.status = args[1];
+      return { ok: true, job: view(sj) };
+    }
     if (name === 'getFiles') {
       if (s.failFilesNext) { s.failFilesNext = false; return { ok: false, code: 'X', error: 'Could not read the files folder (test).' }; }
       return { ok: true, links: JSON.parse(JSON.stringify(s.files.links)), folder: { url: s.folderUrl, files: JSON.parse(JSON.stringify(s.files.folderFiles)) }, fetchedAt: Date.now(), cached: args[0] !== true };
@@ -101,7 +110,8 @@ const STUB = (jobs, files) => `
       var j = s.jobs.find(function (x) { return x.id === args[0]; });
       if (!j) return { ok: false, error: 'not found' };
       j.decision = args[1] || '';
-      return { ok: true, job: JSON.parse(JSON.stringify(j)) };
+      if (j.decision === 'Skip') j.status = 'Skipped'; else if (j.status === 'Skipped') j.status = 'New';
+      return { ok: true, job: view(j) };
     }
     return { ok: false, error: 'unknown' };
   }
@@ -328,8 +338,7 @@ async function test(name, fn) {
     assert.strictEqual(await page.$eval('[data-job-id="J010"] .seg-btn.clear', (e) => e.disabled), true);   // nothing to clear
     const calls = await page.evaluate(() => window.__calls.filter((c) => c[0] === 'setDecision'));
     assert.deepStrictEqual(calls, [['setDecision', 'J010', 'Go'], ['setDecision', 'J010', 'Skip'], ['setDecision', 'J010', '']]);
-    // Status was never part of any call
-    assert.strictEqual(await page.evaluate(() => window.__calls.every((c) => c.length <= 3)), true);
+    assert.strictEqual(await page.evaluate(() => window.__calls.filter((c) => c[0] === 'setStatus').length), 0);   // the Skip rule is the server's job
     assert.deepStrictEqual(errors, []); await ctx.close();
   });
 
@@ -743,6 +752,68 @@ async function test(name, fn) {
     await ctx.close();
   });
 
+  // ---------------------------------------------------------------- Status
+  console.log('Status');
+  const DESKTOP = { viewport: { width: 1280, height: 900 } };
+  const callsOf = (page, name) => page.evaluate((n) => window.__calls.filter((c) => c[0] === n).map((c) => c.slice(1)), name);
+  const statusSel = (id) => '.card[data-job-id="' + id + '"] .statusrow select';
+  const settled = (page, id) => page.waitForFunction((i) => !document.querySelector('.card.busy') && document.querySelector('.card[data-job-id="' + i + '"]'), id);
+
+  await test('Status: every card has a dropdown with the six values, the same list as in Code.gs', async () => {
+    const { page, ctx } = await open();
+    assert.deepStrictEqual(await page.$$eval(statusSel('J001') + ' option', (o) => o.map((x) => x.value)), STATUSES);
+    assert.strictEqual(await page.$eval(statusSel('J001'), (e) => e.value), 'Needs Input');
+    const code = fs.readFileSync(path.resolve(path.dirname(HTML), 'Code.gs'), 'utf8');
+    assert.deepStrictEqual(JSON.parse(/STATUSES: (\[[^\]]+\])/.exec(code)[1].replace(/'/g, '"')), STATUSES);
+    const odd = await page.$$eval(statusSel('J028') + ' option', (o) => o.map((x) => [x.textContent, x.disabled, x.selected]));   // unknown value: shown as text, cannot be chosen
+    assert.deepStrictEqual(odd[0], ['<i>x</i>', true, true]); assert.strictEqual(odd.length, 7);
+    await ctx.close();
+  });
+
+  await test('Status: a change is shown at once, sends setStatus(id, new, old) and nothing else; Applied / Closed show the hint', async () => {
+    const { page, ctx, errors } = await open();
+    await page.evaluate(() => { window.__srv.delay = 400; });
+    await page.selectOption(statusSel('J001'), 'Applied');
+    assert.strictEqual(await page.$eval(statusSel('J001'), (e) => e.value + ':' + e.disabled), 'Applied:true');   // before the server answered
+    const hint = () => page.$eval('.card[data-job-id="J001"] .status', (e) => e.innerText.includes('stays in Tracker until the assistant moves it to Archive'));
+    assert.strictEqual(await hint(), true);
+    await settled(page, 'J001');
+    assert((await toastText(page)).includes('Saved Status = Applied'));
+    await page.selectOption(statusSel('J001'), 'Closed'); await settled(page, 'J001'); assert.strictEqual(await hint(), true);
+    await page.selectOption(statusSel('J001'), 'Ready'); await settled(page, 'J001'); assert.strictEqual(await hint(), false);
+    assert.deepStrictEqual(await callsOf(page, 'setStatus'), [['J001', 'Applied', 'Needs Input'], ['J001', 'Closed', 'Applied'], ['J001', 'Ready', 'Closed']]);
+    assert.deepStrictEqual(await callsOf(page, 'setDecision'), []);
+    assert.deepStrictEqual(errors, []); await ctx.close();
+  });
+
+  await test('Status: a failed save rolls back with an error; a stale value shows what the sheet holds now', async () => {
+    const { page, ctx } = await open();
+    await page.evaluate(() => { window.__srv.failStatus = true; });
+    await page.selectOption(statusSel('J001'), 'Applied'); await settled(page, 'J001');
+    assert.strictEqual(await page.$eval(statusSel('J001'), (e) => e.value), 'Needs Input'); assert((await toastText(page)).includes('is busy'));
+    await page.evaluate(() => { window.__srv.failStatus = false; window.__srv.jobs[0].status = 'Closed'; window.__srv.jobs[0].salary = '€1'; });   // the assistant changed the row
+    await page.selectOption(statusSel('J001'), 'Applied'); await settled(page, 'J001');
+    assert.strictEqual(await page.$eval(statusSel('J001'), (e) => e.value), 'Closed'); assert((await toastText(page)).includes('changed in the sheet'));
+    assert((await page.$eval('[data-job-id="J001"]', (e) => e.innerText)).includes('€1'));
+    assert.strictEqual(await page.evaluate(() => window.__srv.jobs[0].status), 'Closed');
+    await ctx.close();
+  });
+
+  await test('Status: it works in the detail view, updates the counters, and Skip / Clear bring the Status the server returned', async () => {
+    const { page, ctx } = await open(DESKTOP);
+    const counter = (l) => page.$$eval('.counter', (els, x) => Number(els.find((e) => e.querySelector('.l').textContent === x).querySelector('.n').textContent), l);
+    const before = await counter('Ready');
+    await page.click('[data-job-id="J001"] .title-btn'); await page.waitForSelector('dialog[open]');
+    await page.selectOption('dialog .statusrow select', 'Ready'); await settled(page, 'J001');
+    assert.strictEqual(await counter('Ready'), before + 1); assert.strictEqual(await page.$eval(statusSel('J001'), (e) => e.value), 'Ready');
+    await page.click('dialog .seg-btn.skip'); await page.waitForSelector('dialog .seg-btn.skip.on');
+    assert.strictEqual(await page.$eval('dialog .statusrow select', (e) => e.value), 'Skipped'); assert((await toastText(page)).includes('Status = Skipped'));
+    await page.click('dialog .seg-btn.clear'); await page.waitForSelector('dialog .seg-btn.clear:disabled'); await settled(page, 'J001');
+    assert.strictEqual(await page.$eval('dialog .statusrow select', (e) => e.value), 'New');
+    assert.strictEqual((await callsOf(page, 'setStatus')).length, 1);
+    await ctx.close();
+  });
+
   await test('source has no HTML-string injection APIs', async () => {
     const src = fs.readFileSync(HTML, 'utf8');
     ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function'].forEach((s) => assert(!src.includes(s), 'found ' + s));
@@ -791,6 +862,13 @@ async function test(name, fn) {
     const { page, ctx } = await open({ viewport: { width: 1280, height: 900 }, dark: true });
     await page.fill('#addJobUrl', 'http://insecure.example/x'); await page.click('#addJobBtn'); await toastShown(page);
     await page.screenshot({ path: path.join(OUT, 'addjob-desktop-dark-error.png') }); await ctx.close();
+  }
+
+  { // the Status dropdown and the Applied hint on a card
+    const { page, ctx } = await open({ mobile: true });
+    await page.selectOption(statusSel('J001'), 'Applied'); await settled(page, 'J001'); await hideToast(page);
+    await page.$eval('[data-job-id="J001"]', (e) => e.scrollIntoView({ block: 'center' })); await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(OUT, 'status-mobile-card.png') }); await ctx.close();
   }
 
   { // mobile detail scrolled to Notes

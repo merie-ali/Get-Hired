@@ -195,6 +195,11 @@ dialog::backdrop { background: rgba(5, 8, 12, .55); }
 .ext:empty { display: none; }
 .muted { color: var(--muted); font-size: .9rem; }
 
+/* Status dropdown (cards and detail view) */
+.statusrow { display: flex; align-items: center; gap: 10px; font-size: .9rem; color: var(--muted); }
+.statusrow select { flex: 1; min-width: 0; }
+.status .muted { margin-top: 6px; font-size: .82rem; }
+
 /* V2: files */
 .files h3 { margin: 0 0 6px; font-size: .95rem; }
 .file-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border); }
@@ -346,11 +351,12 @@ a.file-link { color: var(--primary); }
    *  - Sheet content is untrusted. Text is only ever set with textContent.
    *    No HTML is built from strings anywhere in this script.
    *  - Links are rendered only when they are valid https:// URLs, with rel="noopener noreferrer".
-   *  - The server is reached only through Api (below). Status is never written from here.
+   *  - The server is reached only through Api (below). It re-checks every value and decides what is written.
    * ======================================================================== */
 
   var ALL = '__all__';
   var NONE = '__none__';
+  // The six values of the Status dropdown; the same list as CONFIG.STATUSES in Code.gs.
   var KNOWN_STATUSES = ['New', 'Needs Input', 'Ready', 'Applied', 'Closed', 'Skipped'];
 
   var T = {
@@ -368,6 +374,8 @@ a.file-link { color: var(--primary); }
     savedGo: 'Saved Decision = Go',
     savedSkip: 'Saved Decision = Skip',
     savedClear: 'Decision cleared',
+    savedStatus: 'Saved Status = ',
+    statusStays: 'This job stays in Tracker until the assistant moves it to Archive.',
     wait: 'Please wait until the current operation finishes.',
     openJob: 'Open job',
     apply: 'Apply',
@@ -409,6 +417,7 @@ a.file-link { color: var(--primary); }
     },
     getJobs: function (force) { return this.call('getJobs', [force === true]); },
     setDecision: function (id, decision) { return this.call('setDecision', [id, decision]); },
+    setStatus: function (id, status, expected) { return this.call('setStatus', [id, status, expected]); },
     // V2
     getFiles: function (force) { return this.call('getFiles', [force === true]); },
     linkFile: function (jobId, type, fileRef) { return this.call('linkFile', [jobId, type, fileRef]); },
@@ -776,6 +785,24 @@ a.file-link { color: var(--primary); }
     return group;
   }
 
+  function statusControl(job, scope) {
+    var sel = h('select', {
+      cls: 'field-input', attrs: { 'data-fk': scope + ':' + job.id + ':status' },
+      on: { change: function () { changeStatus(job.id, sel.value); } }
+    });
+    if (KNOWN_STATUSES.indexOf(job.status) === -1) {       // empty or unknown: shown as it is, but it cannot be chosen again
+      sel.appendChild(h('option', { text: job.status || '— None —', attrs: { value: job.status, disabled: '' } }));
+    }
+    KNOWN_STATUSES.forEach(function (s) { sel.appendChild(h('option', { text: s, attrs: { value: s } })); });
+    sel.value = job.status;
+    sel.disabled = state.saving.has(job.id);
+
+    return h('div', { cls: 'status' }, [
+      h('label', { cls: 'statusrow' }, [h('span', { text: 'Status' }), sel]),
+      job.status === 'Applied' || job.status === 'Closed' ? h('div', { cls: 'muted', text: T.statusStays }) : null
+    ]);
+  }
+
   function buildCard(job) {
     var card = h('article', {
       cls: 'card' + (state.saving.has(job.id) ? ' busy' : ''),
@@ -801,6 +828,7 @@ a.file-link { color: var(--primary); }
     runHooks(Hooks.cardActions, job, links);
 
     card.appendChild(decisionControls(job, 'card'));
+    card.appendChild(statusControl(job, 'card'));
     return card;
   }
 
@@ -865,6 +893,7 @@ a.file-link { color: var(--primary); }
 
     body.appendChild(h('div', { cls: 'actions', attrs: { 'data-job-id': job.id } }, [
       decisionControls(job, 'detail'),
+      statusControl(job, 'detail'),
       linkButtons(job, false)
     ]));
 
@@ -953,6 +982,7 @@ a.file-link { color: var(--primary); }
     if (state.saving.size || state.loading) { toast(T.wait); return Promise.resolve(); }
 
     var fk = focusKey();
+    var status = job.status;
     state.saving.add(id);
     renderAll();
 
@@ -961,10 +991,31 @@ a.file-link { color: var(--primary); }
       if (res.ok && res.job) {
         upsertJob(res.job);
         var msg = value === 'Go' ? T.savedGo : (value === 'Skip' ? T.savedSkip : T.savedClear);
+        if (res.job.status !== status) msg += ', Status = ' + res.job.status;      // the server applied the Skip rule
         toast(msg + ' — ' + id);
       } else {
         toast(res.error || T.network, 'error');
       }
+      renderAll();
+      restoreFocus(fk);
+    });
+  }
+
+  function changeStatus(id, value) {
+    var job = state.byId.get(id);
+    if (!job || job.status === value) return Promise.resolve();
+    if (state.saving.size || state.loading) { toast(T.wait); renderAll(); return Promise.resolve(); }   // renderAll puts the dropdown back
+
+    var fk = focusKey();
+    var before = job.status;
+    job.status = value;                                        // shown at once, rolled back if the server refuses
+    state.saving.add(id);
+    renderAll();
+
+    return Api.setStatus(id, value, before).then(function (res) {
+      state.saving.delete(id);
+      if (res.job) upsertJob(res.job); else job.status = before;   // a refusal because the cell had changed brings the fresh job
+      if (res.ok) toast(T.savedStatus + value + ' — ' + id); else toast(res.error || T.network, 'error');
       renderAll();
       restoreFocus(fk);
     });
