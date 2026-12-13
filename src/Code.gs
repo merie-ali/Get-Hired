@@ -6,8 +6,10 @@
  * Rules this file enforces:
  *   - Tracker columns are located by the header text in row 1, never by position.
  *   - Rows are located by ID, never by row number (the Sheet may be sorted or filtered).
- *   - In Tracker the ONLY thing ever written is one Decision cell: "Go", "Skip" or empty.
- *     Status and every other Tracker column are read-only. The "Guide" tab is never touched.
+ *   - In Tracker only two columns are ever written, one cell at a time: Decision ("Go", "Skip" or empty) and
+ *     Status (one of CONFIG.STATUSES). Every other column is read-only; "Guide" and "Archive" are never touched.
+ *   - Decision = Skip sets Status = Skipped, and undoing the Skip sets it back to New (statusAfterDecision_).
+ *     The app applies the rule when it writes Decision; an installable edit trigger applies it to edits made by hand.
  *   - Tracker headers, column order and IDs are never changed; no columns are added.
  *   - V2 data lives in a NEW tab "Files" (JobID | Type | FileId | Date). The app only appends rows to it.
  *   - Job links pasted in the UI go to a NEW tab "Inbox" (Date | URL). The app only appends rows to it; whoever
@@ -19,7 +21,8 @@
  * Layout of this file:
  *   1. CONFIG and UI messages
  *   2. Web app entry point (doGet)
- *   3. Public API called from the browser (getJobs, setDecision, getFiles, linkFile, addJobLink)
+ *   3. Public API called from the browser (getJobs, setDecision, setStatus, getFiles, linkFile, addJobLink)
+ *   3b. Edit trigger and functions the owner runs from the editor (onTrackerEdit, installTriggers, reconcileSkipped)
  *   4. Tracker domain logic (read rows, find by ID, build job objects)
  *   5. Files domain logic (V2: Drive folder, "Files" tab, link validation)
  *   5b. Inbox domain logic (job links pasted in the UI, "Inbox" tab)
@@ -66,6 +69,11 @@ var CONFIG = {
   // Accepted by setDecision. Empty string means "clear".
   DECISIONS: ['Go', 'Skip'],
 
+  // Accepted by setStatus; the same six values as the dropdown in the Sheet and KNOWN_STATUSES in Index.html.
+  STATUSES: ['New', 'Needs Input', 'Ready', 'Applied', 'Closed', 'Skipped'],
+
+  EDIT_HANDLER: 'onTrackerEdit',          // handler of the installable edit trigger (installTriggers)
+
   // V2: CV and cover-letter files.
   FILES: {
     SHEET: 'Files',                       // NEW tab, created on the first link. Never part of Tracker.
@@ -95,7 +103,8 @@ var CONFIG = {
     CHUNK_CHARS: 30000    // CacheService allows ~100 KB per value; Arabic text is 2-3 bytes per char
   },
 
-  LOCK_WAIT_MS: 10000
+  LOCK_WAIT_MS: 10000,
+  TRIGGER_LOCK_WAIT_MS: 30000             // nobody is waiting on the screen for the edit trigger
 };
 
 // Messages shown in the UI (English).
@@ -106,6 +115,8 @@ var MSG = {
   MISSING_HEADER: function (h, tab) { return 'The column "' + h + '" is missing from the first row of the "' + tab + '" tab.'; },
   BAD_ID: 'The job ID is not valid.',
   BAD_DECISION: 'Invalid Decision value. Allowed: Go, Skip or empty.',
+  BAD_STATUS: 'Invalid Status value. Allowed: ' + CONFIG.STATUSES.join(', ') + '.',
+  STALE_STATUS: function (s) { return 'The Status was changed in the sheet in the meantime (now: ' + (s || 'empty') + '). Your change was not saved.'; },
   NOT_FOUND: function (id) { return 'Job "' + id + '" was not found. It may have been deleted or its ID changed. Press Refresh and try again.'; },
   DUPLICATE: function (id) { return 'The ID "' + id + '" appears more than once in the Tracker tab. Writing was stopped to protect your data; fix the duplicate in the sheet first.'; },
   ID_CHANGED: 'The row order changed during the operation, so nothing was modified. Press Refresh and try again.',
@@ -160,7 +171,8 @@ function getJobs(forceRefresh) {
 }
 
 /**
- * Writes the Decision cell of ONE job, found by ID.
+ * Writes the Decision cell of ONE job, found by ID, and its Status cell when the Skip rule asks for it
+ * (Skip -> Skipped, Skip undone -> New; see statusAfterDecision_). Any other Status is left alone.
  * @param {string} jobId    e.g. "J007"
  * @param {string} decision "Go", "Skip" or "" (clear). Anything else is rejected.
  * @return {{ok:boolean, job?:Object, error?:string}} the updated job, re-read from the Sheet
@@ -170,32 +182,49 @@ function setDecision(jobId, decision) {
     var id = normalizeId_(jobId);
     var value = normalizeDecision_(decision);
 
-    var lock = LockService.getScriptLock();
-    if (!lock.tryLock(CONFIG.LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+    return withJobRow_(id, function (sheet, ctx, row, live) {
+      var status = statusAfterDecision_(value, live('status'));
 
-    try {
-      var sheet = getTrackerSheet_();
-      var ctx = getContext_(sheet, CONFIG.TRACKER.FIELDS);
-
-      var row = findRowById_(sheet, ctx, id);      // reads the ID column only
-
-      // Re-check right before writing: the Sheet may have been sorted since we looked.
-      var idNow = String(sheet.getRange(row, ctx.col.id + 1).getDisplayValue()).trim();
-      if (idNow !== id) throw appError_('ID_CHANGED', MSG.ID_CHANGED);
-
-      var cell = sheet.getRange(row, ctx.col.decision + 1);   // the one and only cell we write
+      var cell = sheet.getRange(row, ctx.col.decision + 1);
       if (value === '') {
         cell.clearContent();
       } else {
         cell.setValue(value);
       }
+      if (status !== null) sheet.getRange(row, ctx.col.status + 1).setValue(status);
       SpreadsheetApp.flush();
 
       return ok_({ job: readJobs_(sheet, ctx, row, 1)[0] });
-    } finally {
-      cacheClear_(CONFIG.CACHE.KEY);   // invalidate on every write attempt, even a failed one
-      lock.releaseLock();
-    }
+    });
+  });
+}
+
+/**
+ * Writes the Status cell of ONE job, found by ID, unless somebody changed it since the page read it.
+ * @param {string} jobId           e.g. "J007"
+ * @param {string} newStatus       one of CONFIG.STATUSES. Anything else is rejected.
+ * @param {string} expectedCurrent the Status the page is showing ("" = empty)
+ * @return {{ok:boolean, job?:Object, reason?:string, current?:string, error?:string}} the updated job, or
+ *   { ok:false, reason:'stale', current, job } when the cell no longer holds expectedCurrent (nothing is written)
+ */
+function setStatus(jobId, newStatus, expectedCurrent) {
+  return run_(function () {
+    var id = normalizeId_(jobId);
+    var value = normalizeStatus_(newStatus);
+
+    return withJobRow_(id, function (sheet, ctx, row, live) {
+      var current = live('status');
+      if (typeof expectedCurrent !== 'string' || expectedCurrent.trim() !== current) {
+        return {
+          ok: false, code: 'STALE', reason: 'stale', current: current, error: MSG.STALE_STATUS(current),
+          job: readJobs_(sheet, ctx, row, 1)[0]
+        };
+      }
+
+      sheet.getRange(row, ctx.col.status + 1).setValue(value);
+      SpreadsheetApp.flush();
+      return ok_({ job: readJobs_(sheet, ctx, row, 1)[0] });
+    });
   });
 }
 
@@ -316,6 +345,72 @@ function addJobLink(rawUrl) {
 }
 
 /* =============================================================================
+ * 3b. EDIT TRIGGER AND FUNCTIONS THE OWNER RUNS FROM THE EDITOR
+ *     Their names have no "_" because the editor's Run menu hides private functions. The page never calls them.
+ *     Errors are thrown, not returned, so they show up in the editor and in the Executions log.
+ * ========================================================================== */
+
+/**
+ * Run ONCE from the editor: installs the edit trigger. Running it again changes nothing.
+ * It needs the script.scriptapp permission, which Google asks for on the first run.
+ * @return {{installed:boolean}} false = the trigger was already there
+ */
+function installTriggers() {
+  var exists = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === CONFIG.EDIT_HANDLER; });
+  if (!exists) ScriptApp.newTrigger(CONFIG.EDIT_HANDLER).forSpreadsheet(getSpreadsheet_()).onEdit().create();
+  console.log(exists ? 'The edit trigger was already installed. Nothing changed.' : 'The edit trigger is installed.');
+  return { installed: !exists };
+}
+
+/**
+ * Installable edit trigger: applies the Skip rule to Decision cells edited by hand in Tracker (typing, paste,
+ * fill-down, Delete). Script writes do not fire it, so setDecision applies the same rule itself.
+ * Only the edited rows are looked at: a Status changed on purpose after a Skip is never overwritten.
+ */
+function onTrackerEdit(e) {
+  var range = e && e.range;
+  if (!range || typeof range.getSheet !== 'function') return;         // started by hand, not by an edit
+  var sheet = range.getSheet();
+  if (sheet.getName() !== CONFIG.TRACKER.SHEET) return;
+
+  var ctx = getContext_(sheet, CONFIG.TRACKER.FIELDS);
+  var decisionCol = ctx.col.decision + 1;
+  if (decisionCol < range.getColumn() || decisionCol >= range.getColumn() + range.getNumColumns()) return;
+
+  // An edit event identifies rows only by position, so the values are read live under the lock (never e.value).
+  var first = Math.max(range.getRow(), 2);                            // row 1 is the header
+  var last = range.getRow() + range.getNumRows() - 1;
+
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.TRIGGER_LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+  try {
+    applySkipRule_(sheet, ctx, first, Math.min(last, sheet.getLastRow()) - first + 1, false);
+  } finally {
+    cacheClear_(CONFIG.CACHE.KEY);
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Manual one-off backfill, run from the editor: sets Status = Skipped on every job whose Decision is Skip.
+ * Never called automatically, because a Status may have been changed on purpose after the Skip.
+ * @return {{count:number, ids:string[]}} the jobs that were changed
+ */
+function reconcileSkipped() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+  try {
+    var sheet = getTrackerSheet_();
+    var ids = applySkipRule_(sheet, getContext_(sheet, CONFIG.TRACKER.FIELDS), 2, sheet.getLastRow() - 1, true);
+    console.log('reconcileSkipped: ' + ids.length + ' job(s) changed' + (ids.length ? ': ' + ids.join(', ') : '.'));
+    return { count: ids.length, ids: ids };
+  } finally {
+    cacheClear_(CONFIG.CACHE.KEY);
+    lock.releaseLock();
+  }
+}
+
+/* =============================================================================
  * 4. TRACKER DOMAIN LOGIC
  * ========================================================================== */
 
@@ -323,6 +418,66 @@ function getTrackerSheet_() {
   var sheet = getSpreadsheet_().getSheetByName(CONFIG.TRACKER.SHEET);
   if (!sheet) throw appError_('NO_TRACKER', MSG.NO_TRACKER);
   return sheet;
+}
+
+/**
+ * The write flow shared by every change to one job: lock -> find the row by ID -> read that row again and re-check
+ * its ID (the Sheet may have been sorted since) -> fn(sheet, ctx, row, live). live(key) is the cell text just read.
+ * The job cache is cleared on every attempt, even a failed one, and the lock is always released.
+ */
+function withJobRow_(id, fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(CONFIG.LOCK_WAIT_MS)) throw appError_('BUSY', MSG.BUSY);
+
+  try {
+    var sheet = getTrackerSheet_();
+    var ctx = getContext_(sheet, CONFIG.TRACKER.FIELDS);
+    var row = findRowById_(sheet, ctx, id);      // reads the ID column only
+
+    var cells = sheet.getRange(row, 1, 1, ctx.lastCol).getDisplayValues()[0];
+    var live = function (key) { return String(cells[ctx.col[key]]).trim(); };
+    if (live('id') !== id) throw appError_('ID_CHANGED', MSG.ID_CHANGED);
+
+    return fn(sheet, ctx, row, live);
+  } finally {
+    cacheClear_(CONFIG.CACHE.KEY);
+    lock.releaseLock();
+  }
+}
+
+/** The Skip rule: the Status a job gets after its Decision changed, or null when Status stays as it is. */
+function statusAfterDecision_(decision, status) {
+  decision = String(decision || '').trim();
+  status = String(status || '').trim();
+  if (decision === 'Skip' && status !== 'Skipped') return 'Skipped';
+  if (decision !== 'Skip' && status === 'Skipped') return 'New';      // Skip undone: the pipeline ignores Skipped rows
+  return null;
+}
+
+/**
+ * Applies the Skip rule to a block of rows, reading their live values and writing only the Status cells that change.
+ * skippedOnly = true leaves rows alone whose Decision is not Skip. Rows without an ID are not jobs. Call under the lock.
+ * @return {string[]} the IDs that were changed
+ */
+function applySkipRule_(sheet, ctx, firstRow, numRows, skippedOnly) {
+  var changed = [];
+  if (numRows < 1) return changed;
+
+  sheet.getRange(firstRow, 1, numRows, ctx.lastCol).getDisplayValues().forEach(function (cells, i) {
+    var id = String(cells[ctx.col.id]).trim();
+    var status = statusAfterDecision_(cells[ctx.col.decision], cells[ctx.col.status]);
+    if (!id || status === null || (skippedOnly && status !== 'Skipped')) return;
+
+    var row = firstRow + i;
+    if (String(sheet.getRange(row, ctx.col.id + 1).getDisplayValue()).trim() !== id) {
+      console.warn('Skip rule: the rows moved, ' + id + ' was left unchanged.');
+      return;
+    }
+    sheet.getRange(row, ctx.col.status + 1).setValue(status);
+    changed.push(id);
+  });
+  if (changed.length) SpreadsheetApp.flush();
+  return changed;
 }
 
 function readAllJobs_() {
@@ -409,6 +564,12 @@ function normalizeDecision_(decision) {
   if (decision === null || decision === undefined || decision === '') return '';
   if (typeof decision === 'string' && CONFIG.DECISIONS.indexOf(decision) !== -1) return decision;
   throw appError_('BAD_DECISION', MSG.BAD_DECISION);
+}
+
+/** Whitelist: one of the six Status values. Everything else (also empty) is rejected, not "fixed". */
+function normalizeStatus_(status) {
+  if (typeof status === 'string' && CONFIG.STATUSES.indexOf(status) !== -1) return status;
+  throw appError_('BAD_STATUS', MSG.BAD_STATUS);
 }
 
 /** 1-based row number of the job with this ID. Reads only the ID column. */

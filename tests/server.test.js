@@ -44,11 +44,13 @@ const fmtDate = (d) => d.toISOString().slice(0, 10);
 
 function setup(opts) {
   opts = opts || {};
-  const log = { writes: [], filesOps: [], inserted: [], guideTouched: 0, displayReads: 0, flushes: 0 };
+  const log = { writes: [], filesOps: [], inserted: [], guideTouched: 0, archiveTouched: 0, displayReads: 0, flushes: 0, logged: [] };
   const links = opts.links || {};     // "row,col" (1-based) -> url, Tracker only
 
   function makeSheet(name, headersIn, rowsIn) {
-    const st = { headers: headersIn.slice(), data: rowsIn.map((r) => r.slice()) };
+    const st = { headers: headersIn.slice(), data: rowsIn.map((r) => r.slice()), maxRows: opts.maxRows || 1000, formats: {} };
+    // Like the real Sheet: a string that starts with "=" becomes a formula unless the cell is plain text ("@").
+    const stored = (r, c, v) => (typeof v === 'string' && v[0] === '=' && st.formats[r + ',' + c] !== '@' ? '#FORMULA' : v);
     const cell = (r, c) => (r === 1 ? st.headers[c - 1] : (st.data[r - 2] ? st.data[r - 2][c - 1] : ''));
     const isTracker = name === 'Tracker';
     const idCol = () => st.headers.indexOf('ID');
@@ -56,10 +58,14 @@ function setup(opts) {
       getName: () => name,
       getLastRow: () => (st.headers.length ? st.data.length + 1 : 0),
       getLastColumn: () => st.headers.length,
+      getMaxRows: () => st.maxRows,
+      insertRowAfter: () => { st.maxRows++; },
       setFrozenRows: (n) => { log.filesOps.push({ op: 'setFrozenRows', sheet: name, n }); },
       getRange(r, c, nr, nc) {
         nr = nr || 1; nc = nc || 1;
+        if (r < 1 || c < 1 || r + nr - 1 > st.maxRows) throw new Error('The coordinates of the range are outside the dimensions of the sheet.');
         const range = {
+          getSheet: () => sheet, getRow: () => r, getColumn: () => c, getNumRows: () => nr, getNumColumns: () => nc,
           getDisplayValues() {
             log.displayReads++;
             if (opts.throwOnRead && isTracker) throw new Error('boom');
@@ -82,25 +88,33 @@ function setup(opts) {
             return out;
           },
           setValue(v) {
-            if (!isTracker) throw new Error('setValue only expected on Tracker');
-            log.writes.push({ row: r, col: c, header: st.headers[c - 1], op: 'set', value: v, id: st.data[r - 2][idCol()] });
-            st.data[r - 2][c - 1] = v;
+            if (r < 2) throw new Error('a header cell was written');
+            if (isTracker) log.writes.push({ row: r, col: c, header: st.headers[c - 1], op: 'set', value: v, id: st.data[r - 2][idCol()] });
+            else log.filesOps.push({ op: 'setValue', sheet: name, row: r, col: c, value: v });
+            st.data[r - 2][c - 1] = stored(r, c, v);
+            return range;
           },
           clearContent() {
-            if (!isTracker) throw new Error('clearContent only expected on Tracker');
-            log.writes.push({ row: r, col: c, header: st.headers[c - 1], op: 'clear', id: st.data[r - 2][idCol()] });
+            if (r < 2) throw new Error('a header cell was cleared');
+            if (isTracker) log.writes.push({ row: r, col: c, header: st.headers[c - 1], op: 'clear', id: st.data[r - 2][idCol()] });
+            else log.filesOps.push({ op: 'clearContent', sheet: name, row: r, col: c });
             st.data[r - 2][c - 1] = '';
+            return range;
           },
           setValues(values) {
             if (isTracker) throw new Error('setValues on Tracker is forbidden');
             log.filesOps.push({ op: 'setValues', sheet: name, row: r, col: c, values: values.map((x) => x.slice()) });
             values.forEach((vals, i) => {
               if (r + i === 1) { st.headers = vals.slice(); }
-              else { st.data[r + i - 2] = vals.slice(); }
+              else { st.data[r + i - 2] = vals.map((v, j) => stored(r + i, c + j, v)); }
             });
             return range;
           },
-          setNumberFormat(f) { log.filesOps.push({ op: 'setNumberFormat', sheet: name, row: r, col: c, format: f }); return range; },
+          setNumberFormat(f) {
+            log.filesOps.push({ op: 'setNumberFormat', sheet: name, row: r, col: c, numRows: nr, format: f });
+            for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) st.formats[(r + i) + ',' + (c + j)] = f;
+            return range;
+          },
           setFontWeight(w) { log.filesOps.push({ op: 'setFontWeight', sheet: name, weight: w }); return range; }
         };
         return range;
@@ -108,7 +122,9 @@ function setup(opts) {
     };
     const sheetApi = {
       sortById(desc) { st.data.sort((a, b) => (desc ? -1 : 1) * a[idCol()].localeCompare(b[idCol()])); },
-      data: () => st.data, headers: () => st.headers
+      data: () => st.data, headers: () => st.headers,
+      set(id, header, v) { st.data.find((r) => r[idCol()] === id)[st.headers.indexOf(header)] = v; },     // an edit made outside the app
+      get(id, header) { return st.data.find((r) => r[idCol()] === id)[st.headers.indexOf(header)]; }
     };
     return { sheet, sheetApi, st };
   }
@@ -123,8 +139,9 @@ function setup(opts) {
   }
 
   const guide = new Proxy({}, { get() { log.guideTouched++; throw new Error('Guide touched'); } });
+  const archive = new Proxy({}, { get() { log.archiveTouched++; throw new Error('Archive touched'); } });
   const ss = {
-    getSheetByName: (n) => { const s = sheets.find((x) => x.name === n); return s ? (s.obj ? s.obj.sheet : guide) : null; },
+    getSheetByName: (n) => { if (n === 'Archive') return archive; const s = sheets.find((x) => x.name === n); return s ? (s.obj ? s.obj.sheet : guide) : null; },
     getNumSheets: () => sheets.length,
     insertSheet: (n, idx) => { log.inserted.push({ name: n, idx }); const obj = makeSheet(n, [], []); sheets.push({ name: n, obj }); return obj.sheet; }
   };
@@ -161,9 +178,16 @@ function setup(opts) {
     getFileById: (id) => { if (opts.driveDown) throw new Error('down'); const f = driveFiles.find((x) => x.id === id); if (!f) throw new Error('File not found'); return mkFile(f); }
   };
 
+  // ---- Triggers: the project's installed triggers; creating one adds to the list
+  const triggers = (opts.triggers || []).map((h) => ({ getHandlerFunction: () => h }));
+  const ScriptApp = {
+    getProjectTriggers: () => triggers.slice(),
+    newTrigger: (h) => ({ forSpreadsheet: (x) => { assert.strictEqual(x, ss); return { onEdit: () => ({ create: () => { triggers.push({ getHandlerFunction: () => h }); } }) }; } })
+  };
+
   const props = Object.assign({ FILES_FOLDER_ID: FOLDER }, opts.props || {});   // Script Properties; set a key to null to unset it
   const ctx = vm.createContext({
-    console: { warn() {}, error() {}, log() {} },
+    console: { warn() {}, error() {}, log(m) { log.logged.push(String(m)); } },
     SpreadsheetApp: { getActiveSpreadsheet: () => (opts.noSpreadsheet ? null : ss), flush: () => { log.flushes++; } },
     CacheService: { getScriptCache: () => cache },
     LockService: { getScriptLock: () => lock },
@@ -171,13 +195,20 @@ function setup(opts) {
     PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || null }) },
     Session: { getScriptTimeZone: () => 'UTC' },
     Utilities: { formatDate: (d, tz, f) => { assert.strictEqual(f, 'yyyy-MM-dd'); return fmtDate(d); } },
-    DriveApp
+    DriveApp, ScriptApp
   });
   vm.runInContext(CODE, ctx);
   const call = (fn, ...args) => JSON.parse(JSON.stringify(ctx[fn](...args)));
+  // Fires the installed edit trigger for a hand-made edit of `headers` (first..last) on rows firstRow..firstRow+numRows-1 of a tab.
+  // e.value is wrong on purpose: the handler must read the live cells.
+  const edit = (firstRow, numRows, firstHeader, lastHeader, sheet) => {
+    const sh = sheet || tracker.sheet, hs = tracker.st.headers;
+    const c = hs.indexOf(firstHeader) + 1, c2 = hs.indexOf(lastHeader || firstHeader) + 1;
+    return ctx.onTrackerEdit({ range: sh.getRange(firstRow, c, numRows, c2 - c + 1), value: 'Skip', oldValue: 'x' });
+  };
   const filesSheet = () => { const s = sheets.find((x) => x.name === 'Files'); return s ? s.obj : null; };
   const inboxSheet = () => { const s = sheets.find((x) => x.name === 'Inbox'); return s ? s.obj : null; };
-  return { ctx, call, log, sheetApi: tracker.sheetApi, store, cacheLog, html, isLockHeld: () => held, filesSheet, inboxSheet, trackerData: () => JSON.stringify(tracker.st.data) };
+  return { ctx, call, edit, makeSheet, triggers, log, sheetApi: tracker.sheetApi, store, cacheLog, html, isLockHeld: () => held, filesSheet, inboxSheet, trackerData: () => JSON.stringify(tracker.st.data) };
 }
 
 let passed = 0, failed = 0;
@@ -219,15 +250,15 @@ test('second getJobs is served from cache; forceRefresh bypasses it', () => {
 test('setDecision Go writes exactly ONE cell: Decision of that ID (even after the Sheet is sorted)', () => {
   const t = setup(); t.call('getJobs');
   t.sheetApi.sortById(true);
-  const r = t.call('setDecision', 'J005', 'Go');
-  assert.strictEqual(r.ok, true); assert.strictEqual(r.job.id, 'J005'); assert.strictEqual(r.job.decision, 'Go');
+  const r = t.call('setDecision', 'J007', 'Go');                                 // J007: Status "Needs Input"
+  assert.strictEqual(r.ok, true); assert.strictEqual(r.job.id, 'J007'); assert.strictEqual(r.job.decision, 'Go');
   assert.strictEqual(t.log.writes.length, 1);
   const w = t.log.writes[0];
-  assert.strictEqual(w.header, 'Decision'); assert.strictEqual(w.id, 'J005'); assert.strictEqual(w.value, 'Go');
+  assert.strictEqual(w.header, 'Decision'); assert.strictEqual(w.id, 'J007'); assert.strictEqual(w.value, 'Go');
   assert.strictEqual(t.log.guideTouched, 0);
   assert.strictEqual(t.log.filesOps.length, 0);
   const others = t.sheetApi.data().filter((row) => row[13] !== '');
-  assert.strictEqual(others.length, 1); assert.strictEqual(others[0][0], 'J005');
+  assert.strictEqual(others.length, 1); assert.strictEqual(others[0][0], 'J007');
 });
 
 test('write invalidates the cache; next getJobs shows the new Decision', () => {
@@ -242,8 +273,9 @@ test('Skip then Clear: Clear uses clearContent and returns empty decision', () =
   const t = setup(); t.call('setDecision', 'J002', 'Skip');
   const r = t.call('setDecision', 'J002', '');
   assert.strictEqual(r.ok, true); assert.strictEqual(r.job.decision, '');
-  assert.deepStrictEqual(t.log.writes.map((w) => w.op), ['set', 'clear']);
-  assert(t.log.writes.every((w) => w.header === 'Decision'));
+  const own = t.log.writes.filter((w) => w.header === 'Decision');
+  assert.deepStrictEqual(own.map((w) => w.op), ['set', 'clear']);
+  assert(t.log.writes.every((w) => w.id === 'J002' && (w.header === 'Decision' || w.header === 'Status')));
   assert.strictEqual(t.call('setDecision', 'J002', null).ok, true);
 });
 
@@ -363,19 +395,20 @@ test('getJobs keeps working when Drive is down (V2 is independent of V1)', () =>
   assert.strictEqual(t.call('setDecision', 'J001', 'Go').ok, true);
 });
 
-test('Guide tab is never touched', () => {
+test('the Guide and Archive tabs are never touched', () => {
   const t = setup(); t.call('getJobs'); t.call('setDecision', 'J001', 'Go'); t.call('setDecision', 'J001', '');
   t.call('getFiles'); t.call('linkFile', 'J001', 'CV', 'FILE_CV_NEW_0002');
-  assert.strictEqual(t.log.guideTouched, 0);
+  t.call('setStatus', 'J001', 'Applied', 'Needs Input'); t.edit(2, 1, 'Decision'); t.ctx.reconcileSkipped();
+  assert.strictEqual(t.log.guideTouched, 0); assert.strictEqual(t.log.archiveTouched, 0);
 });
 
 /* ======================================================================== V2 */
 console.log('\nCode.gs — V2 (Files)');
 
-test('only doGet / getJobs / setDecision / getFiles / linkFile / addJobLink are public; helpers end with "_"', () => {
+test('only the API, the edit trigger and the two editor functions are public; helpers end with "_"', () => {
   const t = setup();
   const pub = Object.keys(t.ctx).filter((k) => typeof t.ctx[k] === 'function' && !k.endsWith('_')).sort();
-  assert.deepStrictEqual(pub, ['addJobLink', 'doGet', 'getFiles', 'getJobs', 'linkFile', 'setDecision']);
+  assert.deepStrictEqual(pub, ['addJobLink', 'doGet', 'getFiles', 'getJobs', 'installTriggers', 'linkFile', 'onTrackerEdit', 'reconcileSkipped', 'setDecision', 'setStatus']);
 });
 
 test('getFiles with no Files tab: no links, folder listing newest-first without trashed files, and NO tab is created', () => {
@@ -661,6 +694,150 @@ test('addJobLink does not need Drive, and getJobs / setDecision keep working aft
   assert.strictEqual(t.call('addJobLink', GOOD_URL).ok, true);
   assert.strictEqual(t.call('getJobs').ok, true); assert.strictEqual(t.call('setDecision', 'J001', 'Go').ok, true);
   assert.strictEqual(t.log.writes.length, 1);                                       // only the Decision cell, as before
+});
+
+// ---------------------------------------------------------------- Status and the Skip rule
+console.log('Status and the Skip rule');
+const cells = (t) => t.log.writes.map((w) => [w.id, w.header, w.op === 'clear' ? '' : w.value]);
+
+test('setStatus writes exactly one cell (Status of that ID, even after sorting) and returns the fresh job', () => {
+  const t = setup(); t.call('getJobs'); t.sheetApi.sortById(true);
+  t.sheetApi.set('J007', 'Salary', '€9999');                                      // changed in the Sheet since the page loaded
+  const r = t.call('setStatus', 'J007', 'Applied', 'Needs Input');
+  assert.strictEqual(r.ok, true); assert.strictEqual(r.job.id, 'J007'); assert.strictEqual(r.job.status, 'Applied'); assert.strictEqual(r.job.salary, '€9999');
+  assert.deepStrictEqual(cells(t), [['J007', 'Status', 'Applied']]);
+  assert.strictEqual(t.log.filesOps.length, 0); assert(t.log.flushes >= 1); assert.strictEqual(t.isLockHeld(), false);
+  const again = t.call('getJobs'); assert.strictEqual(again.cached, false);        // the write cleared the cache
+  assert.strictEqual(again.jobs.find((j) => j.id === 'J007').status, 'Applied');
+});
+
+test('setStatus accepts the six values only; Skipped here does not touch Decision', () => {
+  const t = setup(); let cur = 'Needs Input';
+  STATUSES.forEach((v) => { const r = t.call('setStatus', 'J001', v, cur); assert.strictEqual(r.ok, true, v); assert.strictEqual(r.job.decision, ''); cur = v; });
+  assert(t.log.writes.every((w) => w.header === 'Status'));
+  const n = t.log.writes.length;
+  ['', 'new', 'NEW', ' New', 'Interview', 'Rejected', 'Unavailable', 'Go', '=1+1', 5, null, undefined, {}, ['New']].forEach((v) => {
+    const r = t.call('setStatus', 'J001', v, cur);
+    assert.strictEqual(r.ok, false, 'accepted ' + JSON.stringify(v)); assert.strictEqual(r.code, 'BAD_STATUS'); assert(english(r.error));
+  });
+  assert.strictEqual(t.log.writes.length, n);
+});
+
+test('setStatus: the cell changed since the page read it -> reason "stale" with the current value; nothing is written', () => {
+  const t = setup(); t.call('getJobs'); t.sheetApi.set('J001', 'Status', 'Ready');
+  const r = t.call('setStatus', 'J001', 'Applied', 'Needs Input');
+  assert.strictEqual(r.ok, false); assert.strictEqual(r.reason, 'stale'); assert.strictEqual(r.current, 'Ready'); assert.strictEqual(r.job.status, 'Ready');
+  assert(english(r.error) && r.error.includes('Ready'));
+  [undefined, null, 5, '', 'ready'].forEach((exp) => assert.strictEqual(t.call('setStatus', 'J001', 'Applied', exp).reason, 'stale', String(exp)));
+  assert.strictEqual(t.log.writes.length, 0); assert.strictEqual(t.isLockHeld(), false);
+  assert.strictEqual(t.call('getJobs').jobs[0].status, 'Ready');                   // the cache was cleared too
+  t.sheetApi.set('J001', 'Status', '');                                            // an empty Status is a valid starting point
+  assert.strictEqual(t.call('setStatus', 'J001', 'New', '').ok, true);
+});
+
+test('setStatus refuses bad, unknown and duplicate IDs, a busy lock, moved rows and a missing header; nothing is written', () => {
+  const t = setup();
+  assert.strictEqual(t.call('setStatus', '../x', 'New', '').code, 'BAD_ID'); assert.strictEqual(t.call('setStatus', 'J999', 'New', '').code, 'NOT_FOUND');
+  const rows = makeRows(5); rows[3][0] = 'J002'; const d = setup({ rows }); assert.strictEqual(d.call('setStatus', 'J002', 'New', 'Ready').code, 'DUPLICATE');
+  const b = setup({ lockBusy: true }); assert.strictEqual(b.call('setStatus', 'J001', 'New', 'Needs Input').code, 'BUSY');
+  let fired = false; const m = setup({ afterIdColumnRead: (api) => { if (!fired) { fired = true; api.sortById(true); } } });
+  assert.strictEqual(m.call('setStatus', 'J001', 'New', 'Needs Input').code, 'ID_CHANGED');
+  const headers = HEADERS.slice(); headers[headers.indexOf('Status')] = 'State'; const h = setup({ headers });
+  const r = h.call('setStatus', 'J001', 'New', 'Needs Input'); assert.strictEqual(r.code, 'MISSING_HEADER'); assert(r.error.includes('Status'));
+  assert.strictEqual(h.call('setDecision', 'J001', 'Skip').code, 'MISSING_HEADER');
+  [t, d, b, m, h].forEach((x) => assert.strictEqual(x.log.writes.length, 0));
+});
+
+test('setDecision Skip also sets Status = Skipped; Go or empty afterwards sets it back to New; both values come back', () => {
+  for (const undo of ['Go', '']) {
+    const t = setup(); const r = t.call('setDecision', 'J001', 'Skip');
+    assert.strictEqual(r.job.decision, 'Skip'); assert.strictEqual(r.job.status, 'Skipped');
+    assert.deepStrictEqual(cells(t), [['J001', 'Decision', 'Skip'], ['J001', 'Status', 'Skipped']]);
+    const u = t.call('setDecision', 'J001', undo);
+    assert.strictEqual(u.job.decision, undo); assert.strictEqual(u.job.status, 'New');
+    assert.deepStrictEqual(cells(t).slice(2), [['J001', 'Decision', undo], ['J001', 'Status', 'New']]);
+  }
+});
+
+test('setDecision leaves every other Status alone, also when a Skip is undone after the Status was changed', () => {
+  const t = setup();
+  ['New', 'Needs Input', 'Ready', 'Applied', 'Closed', '', 'Something else'].forEach((st) => {
+    t.sheetApi.set('J001', 'Status', st);
+    ['Go', ''].forEach((d) => { t.sheetApi.set('J001', 'Decision', 'Skip'); assert.strictEqual(t.call('setDecision', 'J001', d).job.status, st); });
+  });
+  assert(t.log.writes.every((w) => w.header === 'Decision'));
+});
+
+test('edit trigger: Skip typed, pasted over three rows, then deleted; Status follows the live cells, not e.value', () => {
+  const t = setup(); t.call('getJobs');
+  t.sheetApi.set('J003', 'Decision', 'Skip'); t.edit(4, 1, 'Decision');            // J003 is on row 4
+  assert.deepStrictEqual(cells(t), [['J003', 'Status', 'Skipped']]);
+  assert.strictEqual(t.call('getJobs').cached, false); assert.strictEqual(t.isLockHeld(), false);
+
+  ['J007', 'J008', 'J009'].forEach((id) => t.sheetApi.set(id, 'Decision', 'Skip')); t.edit(8, 3, 'Decision');
+  assert.deepStrictEqual(cells(t).slice(1), [['J007', 'Status', 'Skipped'], ['J008', 'Status', 'Skipped'], ['J009', 'Status', 'Skipped']]);
+
+  t.sheetApi.set('J008', 'Decision', ''); t.edit(9, 1, 'Decision');
+  assert.deepStrictEqual(cells(t).slice(4), [['J008', 'Status', 'New']]);
+  t.sheetApi.set('J001', 'Decision', 'Go'); t.edit(2, 1, 'Decision');              // Go on a job that is not Skipped: nothing to do
+  assert.strictEqual(t.log.writes.length, 5);
+});
+
+test('edit trigger: the header row, other columns, other tabs and calls without an edit do nothing', () => {
+  const t = setup(); t.sheetApi.set('J001', 'Decision', 'Skip');                   // would be written if the row were looked at
+  t.edit(1, 1, 'Decision'); t.edit(2, 1, 'Status'); t.edit(2, 5, 'Notes'); t.edit(2, 1, 'ID', 'Hard Stop');
+  const other = t.makeSheet('Archive', HEADERS, makeRows(3)); t.edit(2, 3, 'Decision', 'Decision', other.sheet);
+  t.ctx.onTrackerEdit(); t.ctx.onTrackerEdit({}); t.ctx.onTrackerEdit({ range: 'x' });
+  assert.strictEqual(t.log.writes.length, 0); assert.strictEqual(t.log.filesOps.length, 0);
+});
+
+test('edit trigger: a block or whole-column edit covers its rows only, without the header and the empty rows below', () => {
+  const t = setup({ rows: makeRows(6) });
+  ['J001', 'J002'].forEach((id) => t.sheetApi.set(id, 'Decision', 'Skip'));
+  t.edit(1, 1000, 'Decision');
+  assert.deepStrictEqual(cells(t), [['J001', 'Status', 'Skipped'], ['J002', 'Status', 'Skipped'], ['J005', 'Status', 'New']]);   // J005 was Skipped without a Skip
+  const b = setup(); b.sheetApi.set('J002', 'Decision', 'Skip'); b.edit(3, 1, 'Company', 'Notes');   // a whole row pasted
+  assert.deepStrictEqual(cells(b), [['J002', 'Status', 'Skipped']]);
+  const e = setup({ rows: makeRows(3) }); e.edit(5, 3, 'Decision'); assert.strictEqual(e.log.writes.length, 0);                 // below the last row
+});
+
+test('edit trigger: a Status changed on purpose after the Skip is not overwritten by edits elsewhere', () => {
+  const t = setup(); t.call('setDecision', 'J001', 'Skip');
+  t.sheetApi.set('J001', 'Status', 'Closed'); t.edit(2, 1, 'Status');              // manual Status edit
+  t.sheetApi.set('J002', 'Decision', 'Skip'); t.edit(3, 1, 'Decision');            // Skip on another row
+  t.call('getJobs', true);
+  assert.strictEqual(t.sheetApi.get('J001', 'Status'), 'Closed'); assert.strictEqual(t.sheetApi.get('J002', 'Status'), 'Skipped');
+});
+
+test('edit trigger: rows without an ID are ignored; a busy lock or a missing header fails visibly and writes nothing', () => {
+  const rows = makeRows(3); rows[1][0] = ''; rows[1][13] = 'Skip'; const t = setup({ rows }); t.edit(3, 1, 'Decision'); assert.strictEqual(t.log.writes.length, 0);
+  const b = setup({ lockBusy: true }); b.sheetApi.set('J001', 'Decision', 'Skip'); assert.throws(() => b.edit(2, 1, 'Decision'), /busy/); assert.strictEqual(b.log.writes.length, 0);
+  const headers = HEADERS.slice(); headers[headers.indexOf('Status')] = 'State'; const h = setup({ headers });
+  h.sheetApi.set('J001', 'Decision', 'Skip'); assert.throws(() => h.edit(2, 1, 'Decision'), /"Status" is missing/); assert.strictEqual(h.log.writes.length, 0);
+});
+
+test('edit trigger: columns are found by header text (reordered, extra column)', () => {
+  const headers = ['Status', 'My Input'].concat(HEADERS.filter((h) => h !== 'Status'));
+  const rows = makeRows(4).map((r) => [r[14], 'note'].concat(r.filter((_, i) => i !== 14)));
+  const t = setup({ headers, rows }); t.sheetApi.set('J003', 'Decision', 'Skip'); t.edit(4, 1, 'Decision');
+  assert.deepStrictEqual(cells(t), [['J003', 'Status', 'Skipped']]);
+});
+
+test('installTriggers is idempotent and leaves other triggers alone', () => {
+  const t = setup({ triggers: ['somethingElse'] }); const names = () => t.triggers.map((x) => x.getHandlerFunction());
+  assert.strictEqual(t.call('installTriggers').installed, true); assert.deepStrictEqual(names(), ['somethingElse', 'onTrackerEdit']);
+  assert.strictEqual(t.call('installTriggers').installed, false); assert.deepStrictEqual(names(), ['somethingElse', 'onTrackerEdit']);
+  assert.strictEqual(t.log.logged.length, 2);
+});
+
+test('reconcileSkipped: Skip rows get Skipped, nothing else changes, a second run reports 0; loading never runs it', () => {
+  const t = setup(); ['J001', 'J002', 'J011'].forEach((id) => t.sheetApi.set(id, 'Decision', 'Skip'));   // J011 is Skipped already; J005 is Skipped without a Skip
+  t.call('getJobs', true); assert.strictEqual(t.log.writes.length, 0);
+  assert.deepStrictEqual(t.call('reconcileSkipped'), { count: 2, ids: ['J001', 'J002'] });
+  assert.deepStrictEqual(cells(t), [['J001', 'Status', 'Skipped'], ['J002', 'Status', 'Skipped']]);
+  assert.strictEqual(t.sheetApi.get('J005', 'Status'), 'Skipped');
+  assert.strictEqual(t.call('reconcileSkipped').count, 0); assert.strictEqual(t.isLockHeld(), false);
+  const go = makeRows(15).map((r) => { r[13] = 'Go'; r[14] = 'Ready'; return r; }); assert.strictEqual(setup({ rows: go }).call('reconcileSkipped').count, 0);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
