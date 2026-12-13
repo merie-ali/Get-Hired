@@ -14,6 +14,8 @@
  *   - V2 data lives in a NEW tab "Files" (JobID | Type | FileId | Date). The app only appends rows to it.
  *   - Job links pasted in the UI go to a NEW tab "Inbox" (Date | URL). The app only appends rows to it; whoever
  *     processes the Inbox creates the Tracker rows and their IDs. The app never adds a Tracker row.
+ *   - Open questions are read from Notes ("Q1: ..."), the owner's answers go to a NEW tab "Answers" (one row per job and
+ *     question). The app appends rows there and updates Answer / Answered On; it never deletes a row or writes Notes.
  *   - Drive is read-only (scope drive.readonly): files are never created, moved, renamed or shared.
  *     A file can be linked only if it sits directly inside the configured Drive folder
  *     (not in a sub-folder, not trashed, not a shortcut).
@@ -21,11 +23,12 @@
  * Layout of this file:
  *   1. CONFIG and UI messages
  *   2. Web app entry point (doGet)
- *   3. Public API called from the browser (getJobs, setDecision, setStatus, getFiles, linkFile, addJobLink)
+ *   3. Public API called from the browser (getJobs, setDecision, setStatus, saveAnswer, getFiles, linkFile, addJobLink)
  *   3b. Edit trigger and functions the owner runs from the editor (onTrackerEdit, installTriggers, reconcileSkipped)
  *   4. Tracker domain logic (read rows, find by ID, build job objects)
  *   5. Files domain logic (V2: Drive folder, "Files" tab, link validation)
  *   5b. Inbox domain logic (job links pasted in the UI, "Inbox" tab)
+ *   5c. Questions and answers (questions in Notes, "Answers" tab)
  *   6. Generic Sheet helpers (also reusable for the Chat tab in V3)
  *   7. Cache helpers
  *   8. Response and error helpers
@@ -97,8 +100,18 @@ var CONFIG = {
     MAX_URL_CHARS: 2000
   },
 
+  // The owner's answers to the questions in Notes, one row per (JobID, QID). If a key is there twice, the lowest row
+  // of the tab (the newest) wins.
+  ANSWERS: {
+    SHEET: 'Answers',                     // NEW tab, created on the first answer. Never part of Tracker.
+    // client key -> header text. Order here = column order when the tab is created.
+    FIELDS: { jobId: 'JobID', qid: 'QID', question: 'Question', answer: 'Answer', answeredOn: 'Answered On' },
+    TEXT_FIELDS: ['question', 'answer'],  // plain-text cells, so "=1+1" is stored as typed and never runs as a formula
+    MAX_CHARS: 4000
+  },
+
   CACHE: {
-    KEY: 'tracker:jobs:v1',
+    KEY: 'tracker:jobs:v2',
     TTL_SEC: 60,          // short on purpose: edits made directly in the Sheet appear within a minute
     CHUNK_CHARS: 30000    // CacheService allows ~100 KB per value; Arabic text is 2-3 bytes per char
   },
@@ -135,7 +148,12 @@ var MSG = {
 
   // Job links (Inbox)
   BAD_URL: 'This is not a valid job link. Paste the full link, starting with https://.',
-  DUP_URL: 'This job link is already in the Inbox or in the Tracker.'
+  DUP_URL: 'This job link is already in the Inbox or in the Tracker.',
+
+  // Questions and answers
+  BAD_QID: 'The question number is not valid.',
+  BAD_ANSWER: 'The answer is not valid. Write plain text, at most ' + CONFIG.ANSWERS.MAX_CHARS + ' characters.',
+  QUESTION_GONE: function (q) { return 'Question ' + q + ' is no longer in the Notes of this job, so the answer was not saved.'; }
 };
 
 /* =============================================================================
@@ -159,14 +177,16 @@ function doGet() {
 /**
  * Returns every job in Tracker.
  * @param {boolean} forceRefresh true = skip the cache and re-read the Sheet (Refresh button)
- * @return {{ok:boolean, jobs?:Object[], fetchedAt?:number, cached?:boolean, error?:string}}
+ * @return {{ok:boolean, jobs?:Object[], answersError?:string, fetchedAt?:number, cached?:boolean, error?:string}}
+ *   answersError = why the "Answers" tab could not be read ('' = no problem); the jobs are still returned
  */
 function getJobs(forceRefresh) {
   return run_(function () {
     var r = cachedRead_(CONFIG.CACHE.KEY, forceRefresh === true, function () {
-      return { jobs: readAllJobs_() };
+      var jobs = readAllJobs_();
+      return { answersError: attachQuestions_(jobs), jobs: jobs };
     });
-    return ok_({ jobs: r.data.jobs, fetchedAt: r.data.fetchedAt, cached: r.cached });
+    return ok_({ jobs: r.data.jobs, answersError: r.data.answersError, fetchedAt: r.data.fetchedAt, cached: r.cached });
   });
 }
 
@@ -194,7 +214,7 @@ function setDecision(jobId, decision) {
       if (status !== null) sheet.getRange(row, ctx.col.status + 1).setValue(status);
       SpreadsheetApp.flush();
 
-      return ok_({ job: readJobs_(sheet, ctx, row, 1)[0] });
+      return ok_({ job: freshJob_(sheet, ctx, row) });
     });
   });
 }
@@ -217,13 +237,39 @@ function setStatus(jobId, newStatus, expectedCurrent) {
       if (typeof expectedCurrent !== 'string' || expectedCurrent.trim() !== current) {
         return {
           ok: false, code: 'STALE', reason: 'stale', current: current, error: MSG.STALE_STATUS(current),
-          job: readJobs_(sheet, ctx, row, 1)[0]
+          job: freshJob_(sheet, ctx, row)
         };
       }
 
       sheet.getRange(row, ctx.col.status + 1).setValue(value);
       SpreadsheetApp.flush();
-      return ok_({ job: readJobs_(sheet, ctx, row, 1)[0] });
+      return ok_({ job: freshJob_(sheet, ctx, row) });
+    });
+  });
+}
+
+/**
+ * Saves the owner's answer to one question of a job in the "Answers" tab: updates the row of (jobId, qid), or appends one.
+ * Notes and Status are never written.
+ * @param {string} jobId e.g. "J007"
+ * @param {string} qid   e.g. "Q2"; the question must still be in the Notes of the job
+ * @param {string} text  the answer, at most CONFIG.ANSWERS.MAX_CHARS characters. Empty clears the answer and keeps the row.
+ * @return {{ok:boolean, questions?:Object[], reason?:string, job?:Object, error?:string}} the job's fresh questions, or
+ *   { ok:false, reason:'gone', job } when the question is no longer in Notes (nothing is written)
+ */
+function saveAnswer(jobId, qid, text) {
+  return run_(function () {
+    var id = normalizeId_(jobId);
+    var q = normalizeQid_(qid);
+    var answer = normalizeAnswer_(text);
+
+    return withJobRow_(id, function (sheet, ctx, row, live) {
+      var question = parseNotes_(live('notes')).questions.filter(function (x) { return x.qid === q; })[0];
+      if (!question) {
+        return { ok: false, code: 'GONE', reason: 'gone', error: MSG.QUESTION_GONE(q), job: freshJob_(sheet, ctx, row) };
+      }
+      writeAnswer_(id, question, answer);
+      return ok_({ questions: freshJob_(sheet, ctx, row).questions });
     });
   });
 }
@@ -500,6 +546,13 @@ function readJobs_(sheet, ctx, firstRow, numRows) {
   return jobs;
 }
 
+/** One job re-read from the Sheet after a write, complete with its questions. */
+function freshJob_(sheet, ctx, row) {
+  var jobs = readJobs_(sheet, ctx, row, 1);
+  attachQuestions_(jobs);
+  return jobs[0];
+}
+
 function rowToJob_(row, ctx, links, i) {
   var job = {};
   Object.keys(CONFIG.TRACKER.FIELDS).forEach(function (key) {
@@ -746,6 +799,161 @@ function isUrlQueued_(sheet, ctx, key) {
   if (lastRow < 2) return false;
   var urls = sheet.getRange(2, ctx.col.url + 1, lastRow - 1, 1).getDisplayValues();
   return urls.some(function (r) { return urlKey_(r[0]) === key; });
+}
+
+/* =============================================================================
+ * 5c. QUESTIONS AND ANSWERS (questions in Notes, the owner's answers in the "Answers" tab)
+ * ========================================================================== */
+
+function answersHeaders_() {
+  return Object.keys(CONFIG.ANSWERS.FIELDS).map(function (k) { return CONFIG.ANSWERS.FIELDS[k]; });
+}
+
+/**
+ * Splits Notes into questions (one per line: "Q1: ...") and everything else.
+ * The pattern is ^\s*Q(\d+)\s*[:：.)]\s*(.+?)\s*$, applied to the trimmed line.
+ * A number that appears twice is a question once; the repeated line stays visible in otherNotes.
+ * @return {{questions: {qid:string, text:string}[], otherNotes: string}}
+ */
+function parseNotes_(notes) {
+  var seen = Object.create(null);
+  var questions = [];
+  var other = [];
+  String(notes || '').split(/\r\n|\r|\n/).forEach(function (line) {
+    var m = /^Q(\d+)\s*[:：.)]\s*(.+)$/.exec(line.trim());
+    if (m && !seen[m[1]]) {
+      seen[m[1]] = true;
+      questions.push({ qid: 'Q' + m[1], text: m[2] });
+    } else {
+      other.push(line);
+    }
+  });
+  return { questions: questions, otherNotes: other.join('\n').trim() };
+}
+
+/**
+ * Adds `questions` and `otherNotes` to each job. A question is
+ *   open     - in Notes, no answer yet
+ *   answered - in Notes, with an answer that has not been used yet (it can still be edited)
+ *   resolved - no longer in Notes, only its row in "Answers" is left (history)
+ * A problem with the "Answers" tab must never break loading or a finished write, so it is returned as a message.
+ * @return {string} '' or why the answers could not be read
+ */
+function attachQuestions_(jobs) {
+  var answers = Object.create(null);
+  var error = '';
+  try {
+    answers = readAnswers_();
+  } catch (err) {
+    if (!(err && err.isAppError)) console.error(err && err.stack ? err.stack : String(err));
+    error = err && err.isAppError ? err.message : MSG.UNEXPECTED;
+  }
+
+  jobs.forEach(function (job) {
+    var parsed = parseNotes_(job.notes);
+    var saved = answers[job.id] || Object.create(null);
+    var asked = Object.create(null);
+
+    job.otherNotes = parsed.otherNotes;
+    job.questions = parsed.questions.map(function (q) {
+      var a = saved[q.qid];
+      asked[q.qid] = true;
+      return a && a.answer !== ''
+        ? { qid: q.qid, text: q.text, answer: a.answer, answeredOn: a.answeredOn, state: 'answered' }
+        : { qid: q.qid, text: q.text, answer: '', answeredOn: '', state: 'open' };
+    });
+    Object.keys(saved).forEach(function (qid) {
+      if (asked[qid]) return;
+      var a = saved[qid];
+      job.questions.push({ qid: qid, text: a.question, answer: a.answer, answeredOn: a.answeredOn, state: 'resolved' });
+    });
+  });
+  return error;
+}
+
+/** Rows of the "Answers" tab as answers[jobId][qid]. A missing tab means no answers yet; reading never creates it. */
+function readAnswers_() {
+  var out = Object.create(null);
+  var sheet = getSpreadsheet_().getSheetByName(CONFIG.ANSWERS.SHEET);
+  if (!sheet || sheet.getLastRow() < 2) return out;
+
+  var ctx = getContext_(sheet, CONFIG.ANSWERS.FIELDS);
+  sheet.getRange(2, 1, sheet.getLastRow() - 1, ctx.lastCol).getDisplayValues().forEach(function (row) {
+    var a = {};
+    Object.keys(CONFIG.ANSWERS.FIELDS).forEach(function (k) { a[k] = String(row[ctx.col[k]]).trim(); });
+    if (!a.jobId || !a.qid) return;
+    if (!out[a.jobId]) out[a.jobId] = Object.create(null);
+    out[a.jobId][a.qid] = a;                                  // a later row replaces an earlier one: the lowest row wins
+  });
+  return out;
+}
+
+/** Updates the Answer and Answered On cells of (jobId, question.qid), or appends the row. Call under the lock. */
+function writeAnswer_(jobId, question, answer) {
+  var tab = CONFIG.ANSWERS.SHEET;
+  if (answer === '' && !getSpreadsheet_().getSheetByName(tab)) return;       // nothing to clear
+
+  var sheet = getOrCreateTab_(tab, answersHeaders_());
+  var ctx = getContext_(sheet, CONFIG.ANSWERS.FIELDS);
+  var row = findAnswerRow_(sheet, ctx, jobId, question.qid);
+
+  if (row !== -1) {
+    var answerCell = sheet.getRange(row, ctx.col.answer + 1);
+    var dateCell = sheet.getRange(row, ctx.col.answeredOn + 1);
+    if (answer === '') {
+      answerCell.clearContent();
+      dateCell.clearContent();
+    } else {
+      answerCell.setNumberFormat('@').setValue(answer);
+      dateCell.setValue(new Date()).setNumberFormat('yyyy-mm-dd');
+    }
+  } else if (answer !== '') {
+    appendAnswer_(sheet, ctx, jobId, question, answer);
+  }
+  SpreadsheetApp.flush();
+}
+
+function appendAnswer_(sheet, ctx, jobId, question, answer) {
+  var r = sheet.getLastRow() + 1;
+  if (r > sheet.getMaxRows()) sheet.insertRowAfter(sheet.getMaxRows());
+
+  // Plain text before the value is written. The first answer formats the whole column, for rows edited by hand later.
+  CONFIG.ANSWERS.TEXT_FIELDS.forEach(function (k) {
+    sheet.getRange(r, ctx.col[k] + 1, r === 2 ? sheet.getMaxRows() - 1 : 1, 1).setNumberFormat('@');
+  });
+
+  var row = [];
+  for (var i = 0; i < ctx.lastCol; i++) row.push('');
+  row[ctx.col.jobId] = jobId;
+  row[ctx.col.qid] = question.qid;
+  row[ctx.col.question] = question.text;
+  row[ctx.col.answer] = answer;
+  row[ctx.col.answeredOn] = new Date();
+  sheet.getRange(r, 1, 1, ctx.lastCol).setValues([row]);
+  sheet.getRange(r, ctx.col.answeredOn + 1).setNumberFormat('yyyy-mm-dd');
+}
+
+/** 1-based row of this job and question in "Answers", or -1. The lowest row wins, as in readAnswers_. */
+function findAnswerRow_(sheet, ctx, jobId, qid) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return -1;
+  var values = sheet.getRange(2, 1, lastRow - 1, ctx.lastCol).getDisplayValues();
+  for (var i = values.length - 1; i >= 0; i--) {
+    if (String(values[i][ctx.col.jobId]).trim() === jobId && String(values[i][ctx.col.qid]).trim() === qid) return i + 2;
+  }
+  return -1;
+}
+
+function normalizeQid_(qid) {
+  if (typeof qid === 'string' && /^Q\d{1,9}$/.test(qid)) return qid;
+  throw appError_('BAD_QID', MSG.BAD_QID);
+}
+
+/** Any text up to MAX_CHARS after trimming ('' = clear). Too long or not a string is rejected, not cut. */
+function normalizeAnswer_(text) {
+  var s = (typeof text === 'string') ? text.replace(/\r\n?/g, '\n').trim() : null;
+  if (s !== null && s.length <= CONFIG.ANSWERS.MAX_CHARS) return s;
+  throw appError_('BAD_ANSWER', MSG.BAD_ANSWER);
 }
 
 /* =============================================================================

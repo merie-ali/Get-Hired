@@ -12,6 +12,7 @@ const STATUSES = ['New', 'Needs Input', 'Ready', 'Applied', 'Closed', 'Skipped']
 const FOLDER = 'FAKE_FOLDER_ID_0001';       // fake id; the app reads the real one from Script Property FILES_FOLDER_ID
 const FILES_HEADERS = ['JobID', 'Type', 'FileId', 'Date'];
 const INBOX_HEADERS = ['Date', 'URL'];
+const ANSWERS_HEADERS = ['JobID', 'QID', 'Question', 'Answer', 'Answered On'];
 
 function makeRows(n) {
   const rows = [];
@@ -138,6 +139,10 @@ function setup(opts) {
     sheets.push({ name: 'Inbox', obj: makeSheet('Inbox', opts.inboxHeaders || INBOX_HEADERS, opts.inboxRows || []) });
   }
 
+  if (opts.answersRows || opts.answersHeaders) {
+    sheets.push({ name: 'Answers', obj: makeSheet('Answers', opts.answersHeaders || ANSWERS_HEADERS, opts.answersRows || []) });
+  }
+
   const guide = new Proxy({}, { get() { log.guideTouched++; throw new Error('Guide touched'); } });
   const archive = new Proxy({}, { get() { log.archiveTouched++; throw new Error('Archive touched'); } });
   const ss = {
@@ -208,7 +213,8 @@ function setup(opts) {
   };
   const filesSheet = () => { const s = sheets.find((x) => x.name === 'Files'); return s ? s.obj : null; };
   const inboxSheet = () => { const s = sheets.find((x) => x.name === 'Inbox'); return s ? s.obj : null; };
-  return { ctx, call, edit, makeSheet, triggers, log, sheetApi: tracker.sheetApi, store, cacheLog, html, isLockHeld: () => held, filesSheet, inboxSheet, trackerData: () => JSON.stringify(tracker.st.data) };
+  const answersSheet = () => { const s = sheets.find((x) => x.name === 'Answers'); return s ? s.obj : null; };
+  return { answersSheet, ctx, call, edit, makeSheet, triggers, log, sheetApi: tracker.sheetApi, store, cacheLog, html, isLockHeld: () => held, filesSheet, inboxSheet, trackerData: () => JSON.stringify(tracker.st.data) };
 }
 
 let passed = 0, failed = 0;
@@ -398,7 +404,7 @@ test('getJobs keeps working when Drive is down (V2 is independent of V1)', () =>
 test('the Guide and Archive tabs are never touched', () => {
   const t = setup(); t.call('getJobs'); t.call('setDecision', 'J001', 'Go'); t.call('setDecision', 'J001', '');
   t.call('getFiles'); t.call('linkFile', 'J001', 'CV', 'FILE_CV_NEW_0002');
-  t.call('setStatus', 'J001', 'Applied', 'Needs Input'); t.edit(2, 1, 'Decision'); t.ctx.reconcileSkipped();
+  t.call('setStatus', 'J001', 'Applied', 'Needs Input'); t.edit(2, 1, 'Decision'); t.ctx.reconcileSkipped(); t.call('saveAnswer', 'J001', 'Q1', 'x');
   assert.strictEqual(t.log.guideTouched, 0); assert.strictEqual(t.log.archiveTouched, 0);
 });
 
@@ -408,7 +414,7 @@ console.log('\nCode.gs — V2 (Files)');
 test('only the API, the edit trigger and the two editor functions are public; helpers end with "_"', () => {
   const t = setup();
   const pub = Object.keys(t.ctx).filter((k) => typeof t.ctx[k] === 'function' && !k.endsWith('_')).sort();
-  assert.deepStrictEqual(pub, ['addJobLink', 'doGet', 'getFiles', 'getJobs', 'installTriggers', 'linkFile', 'onTrackerEdit', 'reconcileSkipped', 'setDecision', 'setStatus']);
+  assert.deepStrictEqual(pub, ['addJobLink', 'doGet', 'getFiles', 'getJobs', 'installTriggers', 'linkFile', 'onTrackerEdit', 'reconcileSkipped', 'saveAnswer', 'setDecision', 'setStatus']);
 });
 
 test('getFiles with no Files tab: no links, folder listing newest-first without trashed files, and NO tab is created', () => {
@@ -838,6 +844,131 @@ test('reconcileSkipped: Skip rows get Skipped, nothing else changes, a second ru
   assert.strictEqual(t.sheetApi.get('J005', 'Status'), 'Skipped');
   assert.strictEqual(t.call('reconcileSkipped').count, 0); assert.strictEqual(t.isLockHeld(), false);
   const go = makeRows(15).map((r) => { r[13] = 'Go'; r[14] = 'Ready'; return r; }); assert.strictEqual(setup({ rows: go }).call('reconcileSkipped').count, 0);
+});
+
+// ---------------------------------------------------------------- Questions and answers
+console.log('Questions and answers');
+const withNotes = (notes, extra) => { const rows = makeRows(4); rows[0][16] = notes; return setup(Object.assign({ rows }, extra)); };
+const TWO = 'Q1: هل تقبل العمل من المكتب؟\nQ2: What is your notice period?';
+const questionsOf = (t, id) => t.call('getJobs', true).jobs.find((j) => j.id === (id || 'J001')).questions;
+const answersData = (t) => t.answersSheet().sheetApi.data();
+
+test('Notes are split into questions and other notes; every documented separator works', () => {
+  const t = withNotes('Q1: first?\n  Q2 ： second?  \nQ3. third?\nQ10) tenth?\nplain line\nQ4 no separator\nq5: lower case\nQ6:\n');
+  const j = t.call('getJobs').jobs[0];
+  assert.deepStrictEqual(j.questions.map((q) => [q.qid, q.text, q.state, q.answer]), [
+    ['Q1', 'first?', 'open', ''], ['Q2', 'second?', 'open', ''], ['Q3', 'third?', 'open', ''], ['Q10', 'tenth?', 'open', '']]);
+  assert.strictEqual(j.otherNotes, 'plain line\nQ4 no separator\nq5: lower case\nQ6:');
+  const others = t.call('getJobs').jobs[1]; assert.deepStrictEqual(others.questions, []); assert.strictEqual(others.otherNotes, others.notes);   // Notes without Qn lines
+});
+
+test('Notes edge cases: empty, only questions, a number used twice, very long whitespace', () => {
+  const one = (n) => withNotes(n).call('getJobs').jobs[0];
+  assert.deepStrictEqual([one('').questions, one('').otherNotes], [[], '']);
+  assert.strictEqual(one(TWO).otherNotes, ''); assert.strictEqual(one(TWO).questions.length, 2);
+  const twice = one('Q1: a?\nQ1: b?'); assert.deepStrictEqual(twice.questions.map((q) => q.text), ['a?']); assert.strictEqual(twice.otherNotes, 'Q1: b?');
+  const t0 = Date.now(); one('Q1: a' + ' '.repeat(45000) + 'b\tc'); assert(Date.now() - t0 < 1000);
+});
+
+test('saveAnswer: the first answer creates the Answers tab (plain-text columns, frozen header) and appends one row; Tracker is untouched', () => {
+  const t = withNotes(TWO); const before = t.trackerData(); t.call('getJobs');
+  assert.strictEqual(t.log.inserted.length, 0);                                    // reading never creates the tab
+  const r = t.call('saveAnswer', 'J001', 'Q1', '  نعم، ثلاثة أيام  \r\nin the week ');
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(r.questions.map((q) => [q.qid, q.state, q.answer]), [['Q1', 'answered', 'نعم، ثلاثة أيام  \nin the week'], ['Q2', 'open', '']]);
+  assert(/^\d{4}-\d{2}-\d{2}$/.test(r.questions[0].answeredOn));
+  assert.deepStrictEqual(t.log.inserted, [{ name: 'Answers', idx: 2 }]);
+  assert.strictEqual(JSON.stringify(t.answersSheet().sheetApi.headers()), JSON.stringify(ANSWERS_HEADERS));
+  assert.strictEqual(JSON.stringify(answersData(t).map((x) => x.slice(0, 4))), JSON.stringify([['J001', 'Q1', 'هل تقبل العمل من المكتب؟', 'نعم، ثلاثة أيام  \nin the week']])); assert(isDate(answersData(t)[0][4]));
+  const ops = t.log.filesOps; assert(ops.every((o) => o.sheet === 'Answers'));
+  assert(ops.some((o) => o.op === 'setFrozenRows' && o.n === 1));
+  [3, 4].forEach((c) => assert(ops.some((o) => o.op === 'setNumberFormat' && o.col === c && o.row === 2 && o.numRows === 999 && o.format === '@')));
+  assert.strictEqual(t.log.writes.length, 0); assert.strictEqual(t.trackerData(), before); assert.strictEqual(t.isLockHeld(), false);
+  assert.strictEqual(t.call('getJobs').cached, false);                             // the cache was cleared
+});
+
+test('saveAnswer: editing updates Answer and Answered On of the same row; a second question gets its own row', () => {
+  const t = withNotes(TWO, { answersRows: [['J001', 'Q1', 'as first asked', 'old', '2026-11-01'], ['J002', 'Q1', 'other job', 'keep', '2026-11-01']] });
+  const r = t.call('saveAnswer', 'J001', 'Q1', 'new'); assert.strictEqual(r.questions[0].answer, 'new');
+  assert.deepStrictEqual(answersData(t)[0].slice(0, 4), ['J001', 'Q1', 'as first asked', 'new']); assert(isDate(answersData(t)[0][4]));
+  assert.deepStrictEqual(answersData(t)[1], ['J002', 'Q1', 'other job', 'keep', '2026-11-01']);
+  assert.deepStrictEqual([...new Set(t.log.filesOps.map((o) => o.row + ':' + o.col))], ['2:4', '2:5']);     // those two cells only
+  t.call('saveAnswer', 'J001', 'Q2', '30 days'); assert.strictEqual(answersData(t).length, 3); assert.strictEqual(t.log.inserted.length, 0);
+});
+
+test('saveAnswer: formulas, markup and Arabic are stored and returned exactly as typed', () => {
+  ['=1+1', '=HYPERLINK("https://evil.example","x")', '<img src=x onerror=alert(1)>', 'نعم: 50% (عن بُعد)', '+49', '007', 'a\n\nb'].forEach((v) => {
+    const t = withNotes('Q1: =SUM(A1)?'); let r = t.call('saveAnswer', 'J001', 'Q1', v);
+    assert.strictEqual(r.questions[0].answer, v); assert.strictEqual(answersData(t)[0][3], v); assert.strictEqual(answersData(t)[0][2], '=SUM(A1)?');
+    r = t.call('saveAnswer', 'J001', 'Q1', v + ' '); assert.strictEqual(r.questions[0].answer, v);           // and on update
+    const own = withNotes('Q1: x?', { answersRows: [['J001', 'Q1', 'x?', '', '']] });                         // a tab made by hand, without plain-text columns
+    assert.strictEqual(own.call('saveAnswer', 'J001', 'Q1', v).questions[0].answer, v);
+  });
+});
+
+test('saveAnswer: an empty answer clears Answer and Answered On and keeps the row; with nothing saved it writes nothing', () => {
+  const t = withNotes(TWO, { answersRows: [['J001', 'Q1', 'x', 'old', '2026-11-01']] });
+  const r = t.call('saveAnswer', 'J001', 'Q1', '  \n '); assert.strictEqual(r.ok, true); assert.deepStrictEqual([r.questions[0].state, r.questions[0].answer, r.questions[0].answeredOn], ['open', '', '']);
+  assert.deepStrictEqual(answersData(t), [['J001', 'Q1', 'x', '', '']]);
+  const n = t.log.filesOps.length; assert.strictEqual(t.call('saveAnswer', 'J001', 'Q2', '').ok, true); assert.strictEqual(answersData(t).length, 1); assert.strictEqual(t.log.filesOps.length, n);
+  const e = withNotes(TWO); assert.strictEqual(e.call('saveAnswer', 'J001', 'Q1', '').ok, true); assert.strictEqual(e.log.inserted.length, 0);
+});
+
+test('saveAnswer: the Qn line left Notes after the page loaded -> reason "gone", the fresh job, nothing written', () => {
+  const t = withNotes(TWO); t.call('getJobs'); t.sheetApi.set('J001', 'Notes', 'Q1: هل تقبل العمل من المكتب؟');
+  const r = t.call('saveAnswer', 'J001', 'Q2', 'x');
+  assert.strictEqual(r.ok, false); assert.strictEqual(r.reason, 'gone'); assert(english(r.error)); assert.deepStrictEqual(r.job.questions.map((q) => q.qid), ['Q1']);
+  assert.strictEqual(t.log.inserted.length, 0); assert.strictEqual(t.log.filesOps.length, 0); assert.strictEqual(t.log.writes.length, 0); assert.strictEqual(t.isLockHeld(), false);
+  t.sheetApi.set('J001', 'Notes', ''); assert.strictEqual(t.call('saveAnswer', 'J001', 'Q1', 'x').reason, 'gone');
+});
+
+test('an answer whose question left Notes is history (resolved, with the stored question); answers of other jobs never show', () => {
+  const t = withNotes('Q3: new?', { answersRows: [['J001', 'Q1', 'old question', 'old answer', '2026-11-01'], ['J099', 'Q3', 'archived job', 'x', '2026-11-01'], ['', 'Q3', 'no job', 'x', ''], ['J001', '', 'no number', 'x', '']] });
+  assert.deepStrictEqual(questionsOf(t), [
+    { qid: 'Q3', text: 'new?', answer: '', answeredOn: '', state: 'open' },
+    { qid: 'Q1', text: 'old question', answer: 'old answer', answeredOn: '2026-11-01', state: 'resolved' }]);
+  assert.deepStrictEqual(questionsOf(t, 'J002'), []);
+});
+
+test('duplicate (JobID, QID) rows: the lowest row is read and updated, the others stay as they are', () => {
+  const t = withNotes(TWO, { answersRows: [['J001', 'Q1', 'x', 'first', '2026-11-01'], ['J001', 'Q1', 'x', 'last', '2026-11-02']] });
+  assert.strictEqual(questionsOf(t)[0].answer, 'last');
+  assert.strictEqual(t.call('saveAnswer', 'J001', 'Q1', 'edited').questions[0].answer, 'edited');
+  assert.deepStrictEqual(answersData(t).map((r) => r[3]), ['first', 'edited']);
+});
+
+test('saveAnswer validates the ID, the question number and the text (string, at most 4000 characters); nothing is written', () => {
+  const t = withNotes(TWO);
+  assert.strictEqual(t.call('saveAnswer', '../x', 'Q1', 'a').code, 'BAD_ID'); assert.strictEqual(t.call('saveAnswer', 'J999', 'Q1', 'a').code, 'NOT_FOUND');
+  ['q1', '1', 'Q', 'Q1 ', 'Q1\n', '', null, 5, {}, '__proto__'].forEach((q) => assert.strictEqual(t.call('saveAnswer', 'J001', q, 'a').code, 'BAD_QID', JSON.stringify(q)));
+  [null, undefined, 5, {}, ['a'], 'x'.repeat(4001)].forEach((v) => { const r = t.call('saveAnswer', 'J001', 'Q1', v); assert.strictEqual(r.code, 'BAD_ANSWER'); assert(english(r.error)); });
+  assert.strictEqual(t.log.inserted.length, 0); assert.strictEqual(t.log.filesOps.length, 0);
+  assert.strictEqual(t.call('saveAnswer', 'J001', 'Q1', ' ' + 'x'.repeat(4000) + ' ').ok, true);
+  const b = withNotes(TWO, { lockBusy: true }); assert.strictEqual(b.call('saveAnswer', 'J001', 'Q1', 'a').code, 'BUSY'); assert.strictEqual(b.log.inserted.length, 0);
+});
+
+test('an Answers tab with a missing header: jobs still load (with answersError), Decision still works, saving is refused', () => {
+  const t = withNotes(TWO, { answersHeaders: ['JobID', 'QID', 'Question', 'Reply', 'Answered On'], answersRows: [['J001', 'Q1', 'x', 'y', '']] });
+  const g = t.call('getJobs'); assert.strictEqual(g.ok, true); assert(g.answersError.includes('"Answer"') && g.answersError.includes('Answers')); assert.strictEqual(g.jobs[0].questions.length, 2);
+  assert.strictEqual(t.call('getJobs').answersError, g.answersError);              // also from the cache
+  assert.strictEqual(t.call('setDecision', 'J001', 'Go').ok, true);
+  assert.strictEqual(t.call('saveAnswer', 'J001', 'Q1', 'a').code, 'MISSING_HEADER'); assert.strictEqual(t.log.filesOps.length, 0);
+  assert.strictEqual(withNotes(TWO).call('getJobs').answersError, '');
+});
+
+test('Answers with reordered and extra columns is respected; a full grid gets one more row', () => {
+  const t = withNotes(TWO, { maxRows: 5, answersHeaders: ['Mine', 'Answered On', 'Answer', 'Question', 'QID', 'JobID'],
+    answersRows: [1, 2, 3, 4].map((i) => ['m' + i, '2026-11-01', 'a', 'q', 'Q1', 'J00' + (i + 1)]) });
+  assert.strictEqual(t.call('saveAnswer', 'J001', 'Q2', '=2').ok, true);
+  const row = answersData(t)[4]; assert.deepStrictEqual([row[0], row[2], row[3], row[4], row[5]], ['', '=2', 'What is your notice period?', 'Q2', 'J001']); assert(isDate(row[1]));
+});
+
+test('Decision and Status writes return the questions too', () => {
+  const t = withNotes(TWO, { answersRows: [['J001', 'Q2', 'x', '30 days', '2026-11-01']] });
+  const st = (r) => r.job.questions.map((q) => q.state);
+  assert.deepStrictEqual(st(t.call('setDecision', 'J001', 'Go')), ['open', 'answered']);
+  assert.deepStrictEqual(st(t.call('setStatus', 'J001', 'Ready', 'Needs Input')), ['open', 'answered']);
+  assert.deepStrictEqual(st(t.call('setStatus', 'J001', 'New', 'Closed')), ['open', 'answered']);    // stale
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
