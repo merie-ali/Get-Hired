@@ -59,15 +59,28 @@ const FILES = {
 const STUB = (jobs, files) => `
 (function(){
   window.__calls = [];
-  window.__srv = { jobs: ${JSON.stringify(jobs)}, files: ${JSON.stringify(files)}, folderUrl: ${JSON.stringify(FOLDER_URL)}, delay: 120, failNext: false, failIds: {}, failFilesNext: false, failLink: false, failAdd: false, inbox: [], failStatus: false };
+  window.__srv = { jobs: ${JSON.stringify(jobs)}, files: ${JSON.stringify(files)}, folderUrl: ${JSON.stringify(FOLDER_URL)}, delay: 120, failNext: false, failIds: {}, failFilesNext: false, failLink: false, failAdd: false, inbox: [], answers: [], answersError: '', failStatus: false, failAnswer: false };
   function fileIdOf(ref) {
     ref = String(ref || '').trim();
     var m = ref.match(/\\/d\\/([A-Za-z0-9_-]{10,})/) || ref.match(/[?&]id=([A-Za-z0-9_-]{10,})/);
     if (m) return m[1];
     return /^[A-Za-z0-9_-]{10,}$/.test(ref) ? ref : '';
   }
-  // What the server returns for a job.
-  function view(j) { return JSON.parse(JSON.stringify(j)); }
+  // What the server returns for a job: Notes split into questions and other notes, joined with the Answers rows.
+  function view(j) {
+    var asked = {}, other = [], qs = [], rows = window.__srv.answers.filter(function (a) { return a.jobId === j.id; });
+    j = JSON.parse(JSON.stringify(j));
+    j.notes.split('\\n').forEach(function (line) {
+      var m = /^\\s*Q(\\d+)\\s*[:：.)]\\s*(.+?)\\s*$/.exec(line);
+      if (!m) { other.push(line); return; }
+      var a = rows.find(function (r) { return r.qid === 'Q' + m[1]; });
+      asked['Q' + m[1]] = true;
+      qs.push({ qid: 'Q' + m[1], text: m[2], answer: a ? a.answer : '', answeredOn: a && a.answer ? a.on : '', state: a && a.answer ? 'answered' : 'open' });
+    });
+    rows.forEach(function (r) { if (!asked[r.qid]) qs.push({ qid: r.qid, text: r.question, answer: r.answer, answeredOn: r.on, state: 'resolved' }); });
+    j.questions = qs; j.otherNotes = other.join('\\n').trim();
+    return j;
+  }
   function handle(name, args) {
     var s = window.__srv;
     if (name === 'setStatus') {
@@ -76,6 +89,16 @@ const STUB = (jobs, files) => `
       if (sj.status !== args[2]) return { ok: false, code: 'STALE', reason: 'stale', current: sj.status, error: 'The Status was changed in the sheet (test).', job: view(sj) };
       sj.status = args[1];
       return { ok: true, job: view(sj) };
+    }
+    if (name === 'saveAnswer') {
+      if (s.failAnswer) return { ok: false, code: 'BUSY', error: 'The sheet is busy (test).' };
+      var aj = s.jobs.find(function (x) { return x.id === args[0]; });
+      var q = view(aj).questions.find(function (x) { return x.qid === args[1] && x.state !== 'resolved'; });
+      if (!q) return { ok: false, code: 'GONE', reason: 'gone', error: 'This question is no longer in the Notes (test).', job: view(aj) };
+      var row = s.answers.find(function (a) { return a.jobId === args[0] && a.qid === args[1]; });
+      if (!row) { row = { jobId: args[0], qid: args[1], question: q.text }; s.answers.push(row); }
+      row.answer = String(args[2]).trim(); row.on = '2026-11-25';
+      return { ok: true, questions: view(aj).questions };
     }
     if (name === 'getFiles') {
       if (s.failFilesNext) { s.failFilesNext = false; return { ok: false, code: 'X', error: 'Could not read the files folder (test).' }; }
@@ -103,7 +126,7 @@ const STUB = (jobs, files) => `
     }
     if (name === 'getJobs') {
       if (s.failNext) { s.failNext = false; return { ok: false, code: 'X', error: 'Could not read the sheet (test).' }; }
-      return { ok: true, jobs: JSON.parse(JSON.stringify(s.jobs)), fetchedAt: Date.now(), cached: args[0] !== true };
+      return { ok: true, jobs: s.jobs.map(view), answersError: s.answersError, fetchedAt: Date.now(), cached: args[0] !== true };
     }
     if (name === 'setDecision') {
       if (s.failIds[args[0]]) return { ok: false, code: 'BUSY', error: 'The sheet is busy (test).' };
@@ -156,6 +179,7 @@ async function test(name, fn) {
     if (!opts.noWait) await page.waitForSelector('.card', { timeout: 5000 });
     return { page, ctx, errors };
   }
+  const openOtherNotes = (page) => page.click('dialog .notes summary');
   const cardIds = (page) => page.$$eval('.card', (els) => els.map((e) => e.getAttribute('data-job-id')));
   const countText = (page) => page.$eval('#count', (e) => e.textContent);
 
@@ -180,7 +204,8 @@ async function test(name, fn) {
     assert(counters[0].startsWith('30'), counters[0]);
     const byLabel = Object.fromEntries(counters.map((c) => { const [n, ...l] = c.split(' '); return [l.join(' '), Number(n)]; }));
     ['New', 'Needs Input', 'Ready', 'Applied', 'Closed', 'Skipped'].forEach((s) => assert(s in byLabel, 'missing counter ' + s));
-    assert.strictEqual(Object.values(byLabel).slice(1).reduce((a, b) => a + b, 0), 30);
+    assert.strictEqual(Object.keys(byLabel)[1], 'Needs my answer');                                       // not a Status: left out of the sum
+    assert.strictEqual(Object.values(byLabel).slice(2).reduce((a, b) => a + b, 0), 30);
     const ids = await cardIds(page);
     assert.strictEqual(ids.length, 30);
     assert.deepStrictEqual(ids.slice(0, 3), ['J028', 'J029', 'J030']);   // 99, 98, 97
@@ -360,6 +385,8 @@ async function test(name, fn) {
     await page.waitForSelector('dialog[open]');
     const labels = await page.$$eval('dialog dt', (e) => e.map((x) => x.textContent));
     assert.deepStrictEqual(labels, ['ID', 'Title', 'Category', 'Company', 'Location', 'Work Mode', 'Salary', 'Source', 'Job URL', 'Apply URL', 'Date Found', 'Match %', 'Hard Stop', 'Decision', 'Status', 'Package']);
+    assert.strictEqual((await page.$eval('dialog', (e) => e.innerText)).includes('سطر ثانٍ'), false);   // Notes without questions are collapsed ...
+    await openOtherNotes(page);                                                                        // ... and open with one tap
     const txt = await page.$eval('dialog', (e) => e.innerText);
     assert(txt.includes('سطر ثانٍ من الملاحظات مع English words.'));
     assert(txt.includes('Tasks 50') && txt.includes('Minimum 26') && txt.includes('Differentiators 5'));
@@ -814,6 +841,138 @@ async function test(name, fn) {
     await ctx.close();
   });
 
+  // ---------------------------------------------------------------- Questions and answers
+  console.log('Questions and answers');
+  const Q1 = 'هل تقبل العمل من المكتب ثلاثة أيام في الأسبوع؟', Q2 = 'What is your notice period?';
+  const QJOBS = JOBS.map((j) => (j.id === 'J001' ? { ...j, notes: 'Q1: ' + Q1 + '\nQ2: ' + Q2 } : (j.id === 'J002' ? { ...j, notes: 'T50 M26 D5. ملاحظة\nQ4: <img src=x onerror=alert(1)>' } : (j.id === 'J003' ? { ...j, notes: '' } : j))));
+  const PAST = "window.__srv.answers = [{ jobId: 'J001', qid: 'Q9', question: 'سؤال قديم؟', answer: 'نعم', on: '2026-11-01' }];";
+  const qOpen = async (o) => {
+    const r = await open({ jobs: QJOBS, ...o });
+    await r.page.click('[data-job-id="' + ((o && o.id) || 'J001') + '"] .title-btn'); await r.page.waitForSelector('dialog[open]'); return r;
+  };
+  const area = (q) => 'dialog .question[data-qid="' + q + '"] textarea';
+  const save = (q) => 'dialog .question[data-qid="' + q + '"] .btn';
+  const foot = (page, q) => page.$eval('dialog .question[data-qid="' + q + '"] .q-foot .muted', (e) => e.textContent);
+  const badge = (page, id) => page.$eval('.card[data-job-id="' + id + '"]', (c) => { const b = c.querySelector('[data-questions]'); return b && b.textContent; });
+
+  await test('Questions: badge with the open count on the card; the "Needs my answer" filter, its counter and reset', async () => {
+    const { page, ctx, errors } = await open({ jobs: QJOBS });
+    assert.deepStrictEqual([await badge(page, 'J001'), await badge(page, 'J002'), await badge(page, 'J003')], ['2 questions', '1 question', null]);
+    const chip = '.counter:has-text("Needs my answer")';
+    assert((await page.innerText(chip)).startsWith('2'));
+    await page.click(chip); assert.deepStrictEqual((await cardIds(page)).sort(), ['J001', 'J002']);
+    assert.strictEqual(await page.getAttribute(chip, 'aria-pressed'), 'true'); assert.strictEqual(await page.textContent('#filterBadge'), '1');
+    await page.click('.counter:has-text("Needs Input")'); assert.deepStrictEqual(await cardIds(page), ['J001']);    // combines with a Status
+    await page.click('#filterToggle'); await page.click('#resetFilters'); assert.strictEqual((await cardIds(page)).length, 30);
+    await page.click(chip); await page.click(chip); assert.strictEqual((await cardIds(page)).length, 30);
+    assert.deepStrictEqual(errors, []); await ctx.close();
+  });
+
+  await test('Questions: one textarea per question with dir=auto (Arabic RTL, English LTR); no empty "Other notes" block', async () => {
+    const { page, ctx } = await qOpen();
+    assert.deepStrictEqual(await page.$$eval('dialog .q-text', (e) => e.map((x) => [x.textContent, getComputedStyle(x).direction])), [[Q1, 'rtl'], [Q2, 'ltr']]);
+    assert.strictEqual(await page.$eval(area('Q1'), (e) => e.getAttribute('dir')), 'auto');
+    await page.fill(area('Q1'), 'نعم، هذا مناسب'); assert.strictEqual(await page.$eval(area('Q1'), (e) => getComputedStyle(e).direction), 'rtl');
+    assert.strictEqual(await page.$('dialog .notes'), null);
+    assert.strictEqual(await page.isDisabled(save('Q2')), true);                                                    // nothing typed, nothing to save
+    await ctx.close();
+  });
+
+  await test('Questions: saving sends saveAnswer(id, qid, text) only; "Saved, waiting for Claude"; the badge drops; editing and clearing work', async () => {
+    const { page, ctx, errors } = await qOpen();
+    await page.fill(area('Q1'), 'نعم'); assert.strictEqual(await foot(page, 'Q1'), 'Not saved yet');
+    await page.click(save('Q1')); await settled(page, 'J001');
+    assert.strictEqual(await foot(page, 'Q1'), 'Saved, waiting for Claude'); assert.strictEqual(await page.inputValue(area('Q1')), 'نعم'); assert.strictEqual(await page.isDisabled(save('Q1')), true);
+    assert.strictEqual(await badge(page, 'J001'), '1 question'); assert((await toastText(page)).includes('Saved, waiting for Claude'));
+    await page.fill(area('Q1'), '=1+1'); await page.click(save('Q1')); await settled(page, 'J001'); assert.strictEqual(await page.inputValue(area('Q1')), '=1+1');
+    assert.strictEqual(await page.evaluate(() => window.__srv.answers.length), 1);
+    await page.fill(area('Q1'), ''); await page.click(save('Q1')); await settled(page, 'J001');
+    assert.strictEqual(await badge(page, 'J001'), '2 questions'); assert((await toastText(page)).includes('Answer cleared'));
+    assert.deepStrictEqual(await callsOf(page, 'saveAnswer'), [['J001', 'Q1', 'نعم'], ['J001', 'Q1', '=1+1'], ['J001', 'Q1', '']]);
+    assert.deepStrictEqual([await callsOf(page, 'setStatus'), await callsOf(page, 'setDecision')], [[], []]);
+    assert.strictEqual(await page.$eval(statusSel('J001'), (e) => e.value), 'Needs Input');
+    assert.deepStrictEqual(errors, []); await ctx.close();
+  });
+
+  await test('Questions: typed text, focus and caret survive a re-render (files arriving), a failed save and closing the dialog', async () => {
+    const { page, ctx } = await open({ jobs: QJOBS, preScript: 'window.__srv.delay = 120;' });
+    await page.evaluate(() => { window.__srv.delay = 900; }); await page.click('#refresh');                          // jobs and files come back while typing
+    await page.click('[data-job-id="J001"] .title-btn'); await page.waitForSelector('dialog[open]');
+    await page.click(area('Q2')); await page.keyboard.type('30 days'); await page.keyboard.press('ArrowLeft');
+    await page.evaluate(() => { document.querySelector('dialog .question').__old = true; });
+    await page.waitForFunction(() => !document.querySelector('dialog .question').__old);                             // rendered again
+    await page.keyboard.type('X'); assert.strictEqual(await page.inputValue(area('Q2')), '30 dayXs');
+    await page.waitForFunction(() => !document.getElementById('refresh').disabled);
+    await page.evaluate(() => { window.__srv.delay = 50; window.__srv.failAnswer = true; });
+    await page.click(save('Q2')); await page.waitForFunction(() => document.getElementById('toast').textContent.includes('is busy'));
+    assert.strictEqual(await page.inputValue(area('Q2')), '30 dayXs'); assert.strictEqual(await page.isDisabled(save('Q2')), false);
+    await page.keyboard.press('Escape'); await page.waitForSelector('dialog:not([open])', { state: 'attached' });
+    await page.click('[data-job-id="J001"] .title-btn'); await page.waitForSelector('dialog[open]');
+    assert.strictEqual(await page.inputValue(area('Q2')), '30 dayXs'); assert.strictEqual(await foot(page, 'Q2'), 'Not saved yet');
+    await ctx.close();
+  });
+
+  await test('Questions: typing in the next answer while a save fails keeps the focus and both texts', async () => {
+    const { page, ctx } = await qOpen();
+    await page.evaluate(() => { window.__srv.failAnswer = true; window.__srv.delay = 500; });
+    await page.fill(area('Q1'), 'نعم'); await page.click(save('Q1'));
+    await page.click(area('Q2')); await page.keyboard.type('30 ');
+    await page.waitForFunction(() => document.getElementById('toast').textContent.includes('is busy'));
+    await page.keyboard.type('days');
+    assert.deepStrictEqual([await page.inputValue(area('Q1')), await page.inputValue(area('Q2'))], ['نعم', '30 days']);
+    await ctx.close();
+  });
+
+  await test('Questions: a question that left Notes is refused, disappears, and the typed text is not lost', async () => {
+    const { page, ctx } = await qOpen();
+    await page.evaluate(() => { const j = window.__srv.jobs[0]; j.notes = j.notes.split('\n')[0]; });                // Q2 removed in the sheet
+    await page.fill(area('Q2'), 'my long answer'); await page.click(save('Q2')); await settled(page, 'J001');
+    assert((await toastText(page)).includes('no longer in the Notes')); assert.strictEqual(await page.$(area('Q2')), null); assert.strictEqual(await badge(page, 'J001'), '1 question');
+    const lost = await page.innerText('dialog .lost'); assert(lost.includes('my long answer') && lost.includes('Q2'));
+    await page.click('dialog .lost .btn'); assert.strictEqual(await page.$('dialog .lost'), null);
+    assert.strictEqual(await page.evaluate(() => window.__srv.answers.length), 0);
+    await ctx.close();
+  });
+
+  await test('Questions: "Answered earlier" is collapsed, read-only history and stays open across a re-render', async () => {
+    const { page, ctx } = await qOpen({ preScript: PAST });
+    assert.strictEqual(await page.$eval('dialog .questions details', (d) => d.open), false);
+    assert.strictEqual(await badge(page, 'J001'), '2 questions');                                                    // history does not count
+    await page.click('dialog .questions summary');
+    const t = await page.innerText('dialog .questions details'); assert(t.includes('Answered earlier (1)') && t.includes('سؤال قديم؟') && t.includes('نعم') && t.includes('2026-11-01'));
+    assert.strictEqual(await page.$('dialog .questions details textarea'), null);
+    await page.fill(area('Q2'), 'x'); await page.click(save('Q2')); await settled(page, 'J001');
+    assert.strictEqual(await page.$eval('dialog .questions details', (d) => d.open), true);
+    await ctx.close();
+  });
+
+  await test('Questions: markup in Notes and in answers stays plain text; empty Notes show no section', async () => {
+    const { page, ctx, errors } = await qOpen({ id: 'J002', preScript: "window.__srv.answers = [{ jobId: 'J002', qid: 'Q4', question: 'x', answer: '<svg onload=window.__xss=1>', on: '<b>1</b>' }, { jobId: 'J002', qid: 'Q1', question: '<b>q</b>', answer: '<img src=x onerror=window.__xss=2>', on: '<i>d</i>' }];" });
+    assert.strictEqual(await page.textContent('dialog .q-text'), '<img src=x onerror=alert(1)>'); assert.strictEqual(await page.inputValue(area('Q4')), '<svg onload=window.__xss=1>');
+    assert.strictEqual(await page.$('dialog .questions img, dialog .questions svg, dialog .questions b, dialog .questions i'), null);
+    assert.strictEqual(await page.evaluate(() => window.__xss), undefined);
+    await openOtherNotes(page); assert.strictEqual(await page.textContent('dialog .notes .notes-text'), 'T50 M26 D5. ملاحظة');   // only the rest of Notes
+    await page.keyboard.press('Escape'); await page.click('[data-job-id="J003"] .title-btn'); await page.waitForSelector('dialog[open]');
+    assert.strictEqual(await page.$('dialog .questions, dialog .notes'), null);
+    assert.deepStrictEqual(errors, []); await ctx.close();
+  });
+
+  await test('Questions: an unreadable Answers tab is reported; the jobs and the questions still show', async () => {
+    const { page, ctx } = await qOpen({ preScript: "window.__srv.answersError = 'The column \"Answer\" is missing (test).';" });
+    assert((await page.innerText('dialog .questions .callout.red')).includes('"Answer" is missing')); assert.strictEqual(await page.$$eval('dialog textarea', (e) => e.length), 2);
+    await page.keyboard.press('Escape'); await page.click('#refresh');
+    await page.waitForFunction(() => document.getElementById('toast').textContent.includes('is missing'));           // not hidden by "List refreshed"
+    await ctx.close();
+  });
+
+  await test('Questions and Status: mobile layout - no horizontal overflow, 44px targets', async () => {
+    const { page, ctx } = await qOpen({ mobile: true, preScript: PAST });
+    assert.strictEqual(await page.evaluate(() => { const d = document.getElementById('detailBody'); return d.scrollWidth <= d.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth; }), true);
+    const small = await page.$$eval('dialog .questions .btn, dialog textarea, dialog summary, .statusrow select', (els) => els.filter((e) => e.offsetParent && e.getBoundingClientRect().height < 43).map((e) => e.outerHTML.slice(0, 80)));
+    assert.deepStrictEqual(small, []);
+    await ctx.close();
+  });
+
   await test('source has no HTML-string injection APIs', async () => {
     const src = fs.readFileSync(HTML, 'utf8');
     ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function'].forEach((s) => assert(!src.includes(s), 'found ' + s));
@@ -864,6 +1023,16 @@ async function test(name, fn) {
     await page.screenshot({ path: path.join(OUT, 'addjob-desktop-dark-error.png') }); await ctx.close();
   }
 
+  // questions: the list with the filter on, and the dialog with one saved and one unsaved answer (mobile light, desktop dark)
+  for (const [name, o] of [['mobile-light', { mobile: true }], ['desktop-dark', { ...DESKTOP, dark: true }]]) {
+    const { page, ctx } = await open({ jobs: QJOBS, preScript: PAST, ...o });
+    await page.click('.counter:has-text("Needs my answer")'); await page.screenshot({ path: path.join(OUT, 'questions-list-' + name + '.png') });
+    await page.click('[data-job-id="J001"] .title-btn'); await page.waitForSelector('dialog[open]');
+    await page.fill(area('Q1'), 'نعم، ثلاثة أيام مناسبة لي (Remote أفضل).'); await page.click(save('Q1')); await settled(page, 'J001');
+    await page.fill(area('Q2'), '30 days'); await hideToast(page); await page.click('dialog .questions summary');
+    await page.$eval('dialog .questions', (e) => e.scrollIntoView()); await page.waitForTimeout(200);
+    await page.screenshot({ path: path.join(OUT, 'questions-detail-' + name + '.png') }); await ctx.close();
+  }
   { // the Status dropdown and the Applied hint on a card
     const { page, ctx } = await open({ mobile: true });
     await page.selectOption(statusSel('J001'), 'Applied'); await settled(page, 'J001'); await hideToast(page);
@@ -873,7 +1042,7 @@ async function test(name, fn) {
 
   { // mobile detail scrolled to Notes
     const { page, ctx } = await open({ mobile: true });
-    await page.click('[data-job-id="J007"] .title-btn'); await page.waitForSelector('dialog[open]');
+    await page.click('[data-job-id="J007"] .title-btn'); await page.waitForSelector('dialog[open]'); await openOtherNotes(page);
     await page.evaluate(() => { const b = document.getElementById('detailBody'); b.scrollTop = b.scrollHeight; });
     await page.screenshot({ path: path.join(OUT, 'mobile-detail-notes.png') }); await ctx.close();
   }

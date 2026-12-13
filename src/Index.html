@@ -181,6 +181,7 @@ dialog::backdrop { background: rgba(5, 8, 12, .55); }
 .actions { display: flex; flex-direction: column; gap: 10px; }
 .callout { padding: 10px 12px; border-radius: 10px; border: 1px solid; }
 .callout.red { background: var(--red-bg); border-color: var(--red-border); color: var(--red); }
+.callout.yellow { background: var(--yellow-bg); border-color: var(--yellow-border); color: var(--yellow); }
 .callout.blue { background: var(--blue-bg); border-color: var(--blue-border); color: var(--blue); }
 .callout b { display: block; margin-bottom: 2px; }
 .callout div { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -189,7 +190,7 @@ dialog::backdrop { background: rgba(5, 8, 12, .55); }
 .field dt { color: var(--muted); font-size: .84rem; }
 .field dd { margin: 0; overflow-wrap: anywhere; }
 .field a { color: var(--primary); }
-.notes h3 { margin: 0 0 6px; font-size: .95rem; }
+.fold summary { padding: 9px 0; font-size: .95rem; font-weight: 700; cursor: pointer; }
 .score { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .notes-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .ext:empty { display: none; }
@@ -199,6 +200,19 @@ dialog::backdrop { background: rgba(5, 8, 12, .55); }
 .statusrow { display: flex; align-items: center; gap: 10px; font-size: .9rem; color: var(--muted); }
 .statusrow select { flex: 1; min-width: 0; }
 .status .muted { margin-top: 6px; font-size: .82rem; }
+
+/* Questions and answers */
+.questions h3 { margin: 0 0 6px; font-size: .95rem; }
+.question { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.question + .question, .questions .callout, .questions .fold { margin-top: 10px; }
+.qid { font-size: .85rem; font-weight: 700; color: var(--muted); }
+.question .q-text, .past .q-text { margin: 4px 0 8px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question textarea { display: block; min-height: 88px; padding: 8px 12px; line-height: 1.65; resize: vertical; }
+.q-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+.q-foot .btn { flex: 0 0 auto; }
+.past { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.past .q-text { margin-bottom: 2px; }
+.questions .callout .btn { margin-top: 8px; }
 
 /* V2: files */
 .files h3 { margin: 0 0 6px; font-size: .95rem; }
@@ -274,7 +288,7 @@ a.file-link { color: var(--primary); }
 
   <div id="controls" hidden>
     <div class="updated" id="updated" aria-live="polite"></div>
-    <nav class="counters" id="counters" aria-label="Status"></nav>
+    <nav class="counters" id="counters" aria-label="Quick filters"></nav>
 
     <section aria-label="Search and filters">
       <div class="searchrow">
@@ -376,6 +390,8 @@ a.file-link { color: var(--primary); }
     savedClear: 'Decision cleared',
     savedStatus: 'Saved Status = ',
     statusStays: 'This job stays in Tracker until the assistant moves it to Archive.',
+    needsAnswer: 'Needs my answer',
+    otherNotes: 'Other notes',
     wait: 'Please wait until the current operation finishes.',
     openJob: 'Open job',
     apply: 'Apply',
@@ -389,11 +405,13 @@ a.file-link { color: var(--primary); }
   /* ---------------------------------------------------------------------------
    * Extension points. V2 (Files, further below) and V3 (chat) register here instead of editing the core.
    *   cardActions:    function (job, row)  - add buttons to a job card
-   *   detailSections: function (job, body) - add a section to the detail view
+   *   badges:         function (job, wrap) - add badges to the card and to the detail view
+   *   detailTop:      function (job, body) - add a section right below the buttons of the detail view
+   *   detailSections: function (job, body) - add a section at the end of the detail view
    *   onLoad:         function (force)     - load extra data whenever the job list is loaded or refreshed
    *   V3 (chat): add Api.chatHistory / Api.chatSend and a panel that reuses h(), toast() and Hooks.
    * ------------------------------------------------------------------------ */
-  var Hooks = { cardActions: [], detailSections: [], onLoad: [] };
+  var Hooks = { cardActions: [], badges: [], detailTop: [], detailSections: [], onLoad: [] };
 
   /* ---------------------------------------------------------------------------
    * Server API: the only place that talks to Code.gs. Always resolves { ok, ... }.
@@ -418,6 +436,7 @@ a.file-link { color: var(--primary); }
     getJobs: function (force) { return this.call('getJobs', [force === true]); },
     setDecision: function (id, decision) { return this.call('setDecision', [id, decision]); },
     setStatus: function (id, status, expected) { return this.call('setStatus', [id, status, expected]); },
+    saveAnswer: function (id, qid, text) { return this.call('saveAnswer', [id, qid, text]); },
     // V2
     getFiles: function (force) { return this.call('getFiles', [force === true]); },
     linkFile: function (jobId, type, fileRef) { return this.call('linkFile', [jobId, type, fileRef]); },
@@ -429,7 +448,7 @@ a.file-link { color: var(--primary); }
    * State
    * ------------------------------------------------------------------------ */
   function defaultFilters() {
-    return { q: '', status: ALL, category: ALL, workMode: ALL, decision: ALL, hardStop: ALL, minMatch: 0 };
+    return { q: '', status: ALL, category: ALL, workMode: ALL, decision: ALL, hardStop: ALL, minMatch: 0, needsAnswer: false };
   }
   var state = {
     jobs: [],
@@ -441,6 +460,8 @@ a.file-link { color: var(--primary); }
     filters: defaultFilters(),
     sort: 'match-desc',
     saving: new Set(),
+    answersError: '',         // why the "Answers" tab could not be read ('' = no problem)
+    unfolded: new Set(),      // keys of the collapsible blocks that are open (see collapsible)
     openId: null
   };
 
@@ -519,6 +540,7 @@ a.file-link { color: var(--primary); }
    * Data
    * ------------------------------------------------------------------------ */
   function prepare(job) {
+    if (!Array.isArray(job.questions)) job.questions = [];
     job._hay = norm([job.title, job.company, job.notes].join('\n'));
     return job;
   }
@@ -526,6 +548,7 @@ a.file-link { color: var(--primary); }
     state.byId = new Map();
     state.jobs.forEach(function (j) { state.byId.set(j.id, j); });
   }
+  function openQuestions(job) { return job.questions.filter(function (q) { return q.state === 'open'; }).length; }
   function setJobs(jobs) {
     state.jobs = jobs.map(prepare);
     indexJobs();
@@ -552,6 +575,7 @@ a.file-link { color: var(--primary); }
     if (f.decision !== ALL && (f.decision === NONE ? job.decision !== '' : job.decision !== f.decision)) return false;
     if (f.hardStop === 'yes' && job.hardStop === '') return false;
     if (f.hardStop === 'no' && job.hardStop !== '') return false;
+    if (f.needsAnswer && !openQuestions(job)) return false;
     if (f.minMatch > 0 && (job.match === null || job.match < f.minMatch)) return false;
     for (var i = 0; i < tokens.length; i++) {
       if (job._hay.indexOf(tokens[i]) === -1) return false;
@@ -585,7 +609,7 @@ a.file-link { color: var(--primary); }
   function activeFilterCount() {
     var f = state.filters;
     return [f.q.trim() !== '', f.status !== ALL, f.category !== ALL, f.workMode !== ALL,
-            f.decision !== ALL, f.hardStop !== ALL, f.minMatch > 0].filter(Boolean).length;
+            f.decision !== ALL, f.hardStop !== ALL, f.minMatch > 0, f.needsAnswer].filter(Boolean).length;
   }
 
   /* ---------------------------------------------------------------------------
@@ -672,6 +696,8 @@ a.file-link { color: var(--primary); }
     var counts = {};
     state.jobs.forEach(function (j) { counts[j.status] = (counts[j.status] || 0) + 1; });
 
+    var waiting = state.jobs.filter(openQuestions).length;
+
     var items = [{ token: ALL, label: 'All', n: state.jobs.length }];
     KNOWN_STATUSES.forEach(function (s) { items.push({ token: s, label: s, n: counts[s] || 0 }); });
     Object.keys(counts).sort().forEach(function (s) {
@@ -679,15 +705,23 @@ a.file-link { color: var(--primary); }
     });
     if (counts['']) items.push({ token: NONE, label: '— None —', n: counts[''] });
 
-    clear(els.counters);
-    items.forEach(function (it) {
-      var pressed = state.filters.status === it.token;
-      var b = h('button', {
-        cls: 'counter' + (it.token === 'Needs Input' ? ' attn' : ''),
+    function chip(n, label, pressed, attn, onClick) {
+      els.counters.appendChild(h('button', {
+        cls: 'counter' + (attn ? ' attn' : ''),
         attrs: { type: 'button', 'aria-pressed': pressed ? 'true' : 'false' },
-        on: { click: function () { setStatusFilter(pressed ? ALL : it.token); } }
-      }, [h('span', { cls: 'n', text: it.n }), h('span', { cls: 'l', text: it.label })]);
-      els.counters.appendChild(b);
+        on: { click: onClick }
+      }, [h('span', { cls: 'n', text: n }), h('span', { cls: 'l', text: label })]));
+    }
+
+    clear(els.counters);
+    items.forEach(function (it, i) {
+      var pressed = state.filters.status === it.token;
+      chip(it.n, it.label, pressed, it.token === 'Needs Input', function () { setStatusFilter(pressed ? ALL : it.token); });
+      // Not a Status: it combines with the Status filter. Second, so it is on screen on a phone.
+      if (i === 0) chip(waiting, T.needsAnswer, state.filters.needsAnswer, waiting > 0, function () {
+        state.filters.needsAnswer = !state.filters.needsAnswer;
+        refreshView();
+      });
     });
   }
   function setStatusFilter(token) {
@@ -749,6 +783,7 @@ a.file-link { color: var(--primary); }
     if (job.status) {
       wrap.appendChild(h('span', { cls: 'badge' + (job.status === 'Needs Input' ? ' yellow' : ''), text: job.status }));
     }
+    runHooks(Hooks.badges, job, wrap);
     return wrap.childNodes.length ? wrap : null;
   }
 
@@ -869,6 +904,14 @@ a.file-link { color: var(--primary); }
     return h('span', { text: v === '' || v === null ? '—' : v, auto: true });
   }
 
+  /** A collapsed block that stays open when the dialog is rendered again. */
+  function collapsible(key, title, kids) {
+    var d = h('details', { cls: 'fold' }, [h('summary', { text: title, attrs: { 'data-fk': 'fold:' + key } })].concat(kids));
+    d.open = state.unfolded.has(key);
+    d.addEventListener('toggle', function () { if (d.open) state.unfolded.add(key); else state.unfolded.delete(key); });
+    return d;
+  }
+
   function buildDetail() {
     var job = state.byId.get(state.openId);
     if (!job) { closeDetail(); return; }
@@ -896,6 +939,7 @@ a.file-link { color: var(--primary); }
       statusControl(job, 'detail'),
       linkButtons(job, false)
     ]));
+    runHooks(Hooks.detailTop, job, body);
 
     var dl = h('dl', { cls: 'fields' });
     DETAIL_FIELDS.forEach(function (f) {
@@ -906,8 +950,19 @@ a.file-link { color: var(--primary); }
     });
     body.appendChild(dl);
 
-    var notes = h('section', { cls: 'notes' }, [h('h3', { text: 'Notes' })]);
-    var score = parseScore(job.notes);
+    // Notes without the "Q1: ..." lines, which the Questions module shows.
+    if (job.otherNotes) body.appendChild(buildOtherNotes(job));
+
+    var ext = h('div', { cls: 'ext' });
+    body.appendChild(ext);
+    runHooks(Hooks.detailSections, job, ext);
+
+    body.scrollTop = scroll;
+  }
+
+  function buildOtherNotes(job) {
+    var notes = h('section', { cls: 'notes' });
+    var score = parseScore(job.otherNotes);
     if (score) {
       var chips = h('div', { cls: 'score' });
       score.tokens.forEach(function (s) {
@@ -918,26 +973,27 @@ a.file-link { color: var(--primary); }
     // Notes may be English or Arabic, so the block picks its direction from its own text (dir="auto"; the
     // isolated score prefix below is skipped when it decides). The leading "T50 M26 D5." is isolated as LTR
     // so its final period stays next to the "5". The text itself is shown unchanged and in full.
-    var notesBox = h('div', { cls: 'notes-text', attrs: { dir: 'auto' } });
-    if (job.notes === '') {
-      notesBox.textContent = '—';
-    } else if (score) {
-      notesBox.appendChild(h('bdi', { text: score.lead.trim(), attrs: { dir: 'ltr' } }));
-      notesBox.appendChild(document.createTextNode(job.notes.slice(score.lead.length)));
+    var box = h('div', { cls: 'notes-text', attrs: { dir: 'auto' } });
+    if (score) {
+      box.appendChild(h('bdi', { text: score.lead.trim(), attrs: { dir: 'ltr' } }));
+      box.appendChild(document.createTextNode(job.otherNotes.slice(score.lead.length)));
     } else {
-      notesBox.textContent = job.notes;
+      box.textContent = job.otherNotes;
     }
-    notes.appendChild(notesBox);
-    body.appendChild(notes);
-
-    var ext = h('div', { cls: 'ext' });
-    body.appendChild(ext);
-    runHooks(Hooks.detailSections, job, ext);
-
-    body.scrollTop = scroll;
+    notes.appendChild(collapsible(job.id + ':notes', T.otherNotes, [box]));
+    return notes;
   }
 
-  function refreshDetail() { if (state.openId !== null) buildDetail(); }
+  /** Renders the open dialog again. Focus and the caret stay where they were: an answer may be being typed. */
+  function refreshDetail() {
+    if (state.openId === null) return;
+    var a = document.activeElement;
+    var fk = els.dlg.contains(a) ? focusKey() : null;
+    var caret = fk && a.tagName === 'TEXTAREA' ? [a.selectionStart, a.selectionEnd] : null;
+    buildDetail();
+    restoreFocus(fk);
+    if (caret && document.activeElement.tagName === 'TEXTAREA') document.activeElement.setSelectionRange(caret[0], caret[1]);
+  }
   function openDetail(id) {
     state.openId = id;
     buildDetail();
@@ -971,7 +1027,7 @@ a.file-link { color: var(--primary); }
     return a && a.getAttribute ? a.getAttribute('data-fk') : null;
   }
   function restoreFocus(key) {
-    if (!key) return;
+    if (!key || document.activeElement !== document.body) return;      // only focus that the re-render dropped
     var n = document.querySelector('[data-fk="' + CSS.escape(key) + '"]');
     if (n && !n.disabled) n.focus({ preventScroll: true });
   }
@@ -1052,6 +1108,7 @@ a.file-link { color: var(--primary); }
         state.loaded = true;
         state.fetchedAt = res.fetchedAt || Date.now();
         state.cached = res.cached === true;
+        state.answersError = res.answersError || '';
         els.controls.hidden = false;
         syncControls();
         if (state.openId !== null && !state.byId.has(state.openId)) { closeDetail(); toast(T.jobGone, 'error'); }
@@ -1059,7 +1116,7 @@ a.file-link { color: var(--primary); }
         updateMeta();
         if (force) {
           Promise.all(extras).then(function (msgs) {
-            var bad = msgs.filter(function (m) { return typeof m === 'string' && m; });
+            var bad = msgs.concat(state.answersError).filter(function (m) { return typeof m === 'string' && m; });
             if (bad.length) toast(bad[0], 'error'); else toast(T.refreshed);
           });
         }
@@ -1298,6 +1355,121 @@ a.file-link { color: var(--primary); }
       });
     });
   })();
+
+  /* ===========================================================================
+   * Questions for the owner - "Q1: ..." lines in Notes, answered in the "Answers" tab
+   * Plugs in through Hooks. Saving an answer never changes Status, Decision or Notes.
+   * ======================================================================== */
+  var MAX_ANSWER_CHARS = 4000;       // same limit as CONFIG.ANSWERS.MAX_CHARS in Code.gs
+  var TQ = {
+    title: 'Questions for you',
+    write: 'Write your answer…',
+    save: 'Save',
+    saved: 'Saved, waiting for Claude',
+    unsaved: 'Not saved yet',
+    cleared: 'Answer cleared',
+    history: 'Answered earlier',
+    discard: 'Discard this text',
+    gone: function (qid) { return 'Not saved: question ' + qid + ' is no longer in Notes. Copy your text if you still need it.'; }
+  };
+
+  // Text typed but not saved yet, by "J001:Q2". Kept apart from the jobs, so it survives every re-render, closing the
+  // dialog, a Refresh and a failed save.
+  var Drafts = new Map();
+  function draftKey(jobId, qid) { return jobId + ':' + qid; }
+
+  function saveAnswer(id, qid, text) {
+    if (state.saving.size || state.loading) { toast(T.wait); return Promise.resolve(); }
+    var key = draftKey(id, qid);
+    var fk = focusKey();
+    state.saving.add(id);
+    renderAll();
+
+    return Api.saveAnswer(id, qid, text).then(function (res) {
+      state.saving.delete(id);
+      if (res.ok && Array.isArray(res.questions)) {
+        var job = state.byId.get(id);
+        if (job) job.questions = res.questions;
+        if (Drafts.get(key) === text) Drafts.delete(key);      // typing went on while saving: keep the newer text
+        toast((text.trim() ? TQ.saved : TQ.cleared) + ' — ' + id + ' ' + qid);
+      } else {
+        if (res.job) upsertJob(res.job);                       // the question is gone from Notes: show the fresh job
+        toast(res.error || T.network, 'error');
+      }
+      renderAll();
+      restoreFocus(fk);
+    });
+  }
+
+  function buildQuestion(job, q) {
+    var key = draftKey(job.id, q.qid);
+    var box = h('textarea', {
+      cls: 'field-input',
+      attrs: { dir: 'auto', rows: '3', maxlength: String(MAX_ANSWER_CHARS), placeholder: TQ.write, 'aria-label': 'Answer to ' + q.qid, 'data-fk': 'answer:' + key }
+    });
+    box.value = Drafts.has(key) ? Drafts.get(key) : q.answer;
+    var note = h('span', { cls: 'muted' });
+    var btn = h('button', { cls: 'btn primary', text: TQ.save, attrs: { type: 'button', 'data-fk': 'save:' + key } });
+
+    function sync() {
+      var changed = box.value.trim() !== q.answer;
+      btn.disabled = !changed || state.saving.has(job.id);
+      note.textContent = changed ? TQ.unsaved : (q.state === 'answered' ? TQ.saved : '');
+    }
+    box.addEventListener('input', function () {
+      if (box.value.trim() === q.answer) Drafts.delete(key); else Drafts.set(key, box.value);
+      sync();
+    });
+    btn.addEventListener('click', function () { saveAnswer(job.id, q.qid, box.value); });
+    sync();
+
+    return h('div', { cls: 'question', attrs: { 'data-qid': q.qid } }, [
+      h('div', { cls: 'qid', text: q.qid }),
+      h('div', { cls: 'q-text', text: q.text, attrs: { dir: 'auto' } }),
+      box,
+      h('div', { cls: 'q-foot' }, [note, btn])
+    ]);
+  }
+
+  /** Text typed for a question that left Notes before it was saved. */
+  function buildLostDraft(key, text) {
+    return h('div', { cls: 'callout yellow lost' }, [
+      h('b', { text: TQ.gone(key.slice(key.indexOf(':') + 1)) }),
+      h('div', { text: text, attrs: { dir: 'auto' } }),
+      h('button', { cls: 'btn', text: TQ.discard, attrs: { type: 'button' }, on: { click: function () { Drafts.delete(key); refreshDetail(); } } })
+    ]);
+  }
+
+  function buildPastAnswer(q) {
+    return h('div', { cls: 'past' }, [
+      h('div', { cls: 'qid', text: q.qid + (q.answeredOn ? ' · ' + q.answeredOn : '') }),
+      h('div', { cls: 'q-text', text: q.text, attrs: { dir: 'auto' } }),
+      h('div', { cls: 'notes-text', text: q.answer, attrs: { dir: 'auto' } })
+    ]);
+  }
+
+  Hooks.badges.push(function (job, wrap) {
+    var n = openQuestions(job);
+    if (n) wrap.appendChild(h('span', { cls: 'badge yellow', text: n + (n === 1 ? ' question' : ' questions'), attrs: { 'data-questions': n } }));
+  });
+
+  Hooks.detailTop.push(function (job, body) {
+    var asked = job.questions.filter(function (q) { return q.state !== 'resolved'; });
+    var past = job.questions.filter(function (q) { return q.state === 'resolved' && q.answer; });
+    var sec = h('section', { cls: 'questions' });
+
+    if (asked.length) sec.appendChild(h('h3', { text: TQ.title }));
+    if (asked.length && state.answersError) sec.appendChild(h('div', { cls: 'callout red' }, [h('div', { text: state.answersError })]));
+    asked.forEach(function (q) { sec.appendChild(buildQuestion(job, q)); });
+
+    Drafts.forEach(function (text, key) {
+      var lost = key.indexOf(job.id + ':') === 0 && !asked.some(function (q) { return draftKey(job.id, q.qid) === key; });
+      if (lost) sec.appendChild(buildLostDraft(key, text));
+    });
+
+    if (past.length) sec.appendChild(collapsible(job.id + ':history', TQ.history + ' (' + past.length + ')', past.map(buildPastAnswer)));
+    if (sec.childNodes.length) body.appendChild(sec);
+  });
 
   /* ---------------------------------------------------------------------------
    * Wiring
