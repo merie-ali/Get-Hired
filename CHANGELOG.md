@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased] — Status, the Skip rule, questions and answers
+
+### Added
+- **Status dropdown** on every card and in the detail view (`New`, `Needs Input`, `Ready`, `Applied`, `Closed`, `Skipped`). Server API:
+  `setStatus(jobId, newStatus, expectedCurrent)`. If the cell changed since the page read it, nothing is written (`STALE`).
+- **Skip rule:** `Decision = Skip` sets `Status = Skipped`; undoing the Skip turns `Skipped` into `New`. `setDecision` applies it in the
+  same call; the installable edit trigger `onTrackerEdit` applies it to edits made by hand in the sheet (typing, paste, fill-down, Delete).
+- `installTriggers()` (run once from the editor) and `reconcileSkipped()` (manual backfill).
+- **Questions for you:** `Q1: …` lines in `Notes` are shown as questions and answered in the app. Answers are stored in a new tab `Answers`
+  (`JobID | QID | Question | Answer | Answered On`). Badge with the number of open questions, “Needs my answer” filter, “Answered
+  earlier” history. Server API: `saveAnswer(jobId, qid, text)`.
+
+### Changed
+- The app now writes two Tracker columns instead of one: `Decision` and `Status`.
+- The rest of `Notes` (everything that is not a `Qn` line) is shown under “Other notes”, collapsed.
+- Jobs returned by the server also carry `questions` and `otherNotes`; `getJobs` also returns `answersError`.
+
+### Security
+- `Question` and `Answer` are plain-text cells, so text that starts with `=` is never run as a formula. Questions and answers are
+  rendered as text only.
+
+### Upgrade notes
+1. `clasp push`.
+2. In the editor run `installTriggers` once and accept the new permission (`script.scriptapp`).
+3. Deploy a new version. The trigger always runs the latest pushed code, not the deployed version.
+- The CVs Optimizer project has to adopt the new contract (`docs/PROJECT_BRIEF.md` §12).
+
 ## [Unreleased] — Add a job by link
 
 ### Added

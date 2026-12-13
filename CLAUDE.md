@@ -15,11 +15,17 @@ Read it before making changes.**
 
 ## Hard rules for the Sheet
 - Never use row numbers: find rows by ID; map columns by header name from row 1.
-- The only Tracker cell the app writes is **Decision** (`""`, `"Go"`, `"Skip"`, whitelisted on the server). Never write Status or any other column.
+- The app writes only two Tracker columns, one cell at a time, whitelisted on the server: **Decision** (`""`, `"Go"`, `"Skip"`) and
+  **Status** (`New`, `Needs Input`, `Ready`, `Applied`, `Closed`, `Skipped`; refused if the cell changed since the page read it). Never any other column.
+- **Skip rule** (`statusAfterDecision_`): Decision = Skip sets Status = Skipped; undoing the Skip turns Skipped into New. Applied by
+  `setDecision` and by the edit trigger `onTrackerEdit`, only to the rows just edited. Never re-check all rows automatically.
 - Write flow: lock → find row by ID → re-check ID → write → return the re-read job. Clear the cache in `finally` on every write attempt.
-- Never touch the tab `Guide`. Never rename headers, reorder columns, change IDs or add columns in Tracker. New data → new tabs (`Files`, `Inbox`). The Sheet "Job vacancies" is the single source of truth.
+- Never touch the tab `Guide`. Never rename headers, reorder columns, change IDs or add columns in Tracker. New data → new tabs (`Files`, `Inbox`, `Answers`). The Sheet "Job vacancies" is the single source of truth.
 - Job links pasted in the UI are only **appended** to the tab `Inbox` (`Date | URL`; https only, duplicates refused). The app never adds a
   Tracker row: Tracker rows and their IDs are created by the CV pipeline when it processes the Inbox.
+- Notes are read-only: `Qn:` lines are questions for the owner. Answers go to the tab `Answers`, one row per (JobID, QID): append and
+  update `Answer` / `Answered On` only, never delete a row.
+- The app reads only Tracker for jobs: never read or write `Archive`, never move or delete a row.
 - Drive is read-only (`drive.readonly`); files are linked only if they sit directly in the configured folder.
 
 ## Hard rules for the UI
@@ -27,7 +33,8 @@ Read it before making changes.**
 - Open only `https://` links with `rel="noopener noreferrer"`.
 - English UI text, LTR (`lang="en" dir="ltr"`), responsive, light/dark by device, 44 px touch targets. Sheet values are shown as written
   (they may be Arabic): isolate them in `<bdi>`, and give free-text blocks such as Notes `dir="auto"`.
-- Extend through `Hooks` (`cardActions`, `detailSections`, `onLoad`), not by rewriting the core.
+- Extend through `Hooks` (`cardActions`, `badges`, `detailTop`, `detailSections`, `onLoad`), not by rewriting the core.
+- The dialog is rendered again at any time (files arriving, a save): text being typed must survive it (`Drafts`, `refreshDetail`).
 
 ## Commands
 ```bash

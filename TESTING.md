@@ -22,10 +22,16 @@ Environment variables for the UI suite: `CHROME_PATH=/path/to/chrome` if Chrome 
 `NO_SANDBOX=1` only inside containers/CI.
 
 ## Folders
-- `tests/` — the V1 + V2 suites (55 server + 40 UI tests). They must pass against `src/`.
+- `tests/` — the V1 + V2 suites (82 server + 54 UI tests). They must pass against `src/`.
 - `reference/` — **git-ignored, not part of the repo history.** A local copy of the sanitized V2 implementation (`v2-src/`)
   and its original suites (`v2-tests/`, 43 server + 31 UI) that V2 was ported from. Not needed to run the tests.
 - The V2 suites need `CONFIG.FILES.FOLDER_ID` to stay `''`: they set the folder through the Script Property mock.
+
+## Check on a copy of the sheet
+The suites use mocks, so they cannot prove how Google Sheets fires the edit trigger. After `installTriggers`, check on a copy of the sheet
+(or restore the rows afterwards): type `Skip` in one `Decision` cell, paste `Skip` over three rows, press Delete on a skipped row;
+`Status` follows within seconds. Then change a skipped row's `Status` by hand, sort the sheet and edit another row: that `Status` stays.
+Save the answer `=1+1` in the app: the `Answers` cell shows `=1+1`, not `2`.
 
 ## Notes
 - The Drive mock in the server suite returns trashed files and shortcuts from `folder.getFiles()` on purpose (worst case);
