@@ -1,0 +1,55 @@
+/* Default CV design: single column, up to two A4 pages.
+   Uses tokens.css (fonts, colors, spacing, type styles). One reading order and real text only: no tables,
+   no text boxes, no images, no icons, no skill bars, so that applicant tracking systems read it correctly.
+   The only decoration is CSS borders and a header band. Classes: rs1-* (layout) + the rs-* type styles.
+   All sizes are variables in the :root line at the bottom. To make your own design, run /setup or copy this
+   folder to my-data/design/ and edit it there. */
+html,body{margin:0;padding:0;background:#fff}
+@page{size:A4;margin:12mm 0 12mm}
+@page :first{margin-top:0}
+.rs1-doc,.rs1-doc *{box-sizing:border-box;font-variant-ligatures:none}  /* ligatures (fi, fl) reach some text extractors as one odd character */
+.rs1-doc{margin:0;color:var(--text-body);font-family:var(--font-body);background:var(--surface-page);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+
+/* Header: name, role, contact (first thing in the reading order) */
+.rs1-head{background:var(--surface-sidebar);color:var(--text-on-sidebar);padding:32px var(--s1-pad-x) 22px}
+.rs1-name{margin:0;color:var(--text-on-sidebar)}
+.rs1-name::after{content:"";display:block;width:var(--name-bar-w);height:var(--name-bar-h);margin-top:var(--name-bar-gap);background:var(--accent)}
+.rs1-role{margin:var(--role-gap) 0 0;color:var(--accent-soft);font-size:var(--s1-role)}
+.rs1-contact{margin:12px 0 0;color:var(--text-on-sidebar);font-size:var(--s1-contact)}
+.rs1-extra{margin:3px 0 0;color:var(--accent-soft);font-size:var(--s1-contact)}
+
+/* Body */
+.rs1-main{padding:8px var(--s1-pad-x) 0}
+.rs1-sec{margin:var(--s1-sec-gap) 0 0}
+.rs1-keep{break-inside:avoid}  /* short sections (projects, education, skills, languages) move to the next page whole */
+.rs1-h{margin:0 0 var(--s1-h-gap);padding-bottom:6px;font-size:var(--s1-h);line-height:20px;color:var(--text-heading);border-bottom:var(--rule-w) solid var(--accent);break-after:avoid}
+.rs1-summary{margin:0;font-size:var(--s1-body);line-height:1.6;text-align:justify;text-justify:inter-word;hyphens:manual}  /* justified; the last line stays left */
+
+/* Entry: title on the left, dates on the same line at the right edge */
+.rs1-entry{margin:0 0 var(--s1-entry-gap)}
+.rs1-entry:last-child{margin-bottom:0}
+.rs1-entry-short{break-inside:avoid}
+.rs1-top{break-after:avoid}
+.rs1-line{display:flex;justify-content:space-between;align-items:baseline;column-gap:20px}
+.rs1-title{margin:0;color:var(--text-heading);font-size:var(--s1-title)}
+.rs1-date{flex:none;white-space:nowrap;color:var(--text-muted);font-size:var(--s1-date)}
+.rs1-org{margin:4px 0 0;color:var(--text-muted);font-size:var(--s1-org);line-height:1.4}
+.rs1-note{margin:4px 0 0;color:var(--text-body)}
+.rs1-body{font-size:var(--s1-body);line-height:var(--s1-lh)}
+.rs1-bullets{margin:7px 0 0;padding:0 0 0 18px;list-style:disc}
+.rs1-bullets li{margin:0 0 var(--s1-li-gap);padding-left:2px;break-inside:avoid;text-wrap:pretty}
+.rs1-bullets li::marker{content:"\2022\00a0\00a0";color:var(--accent)}  /* a real bullet character, so it stays in the extracted text */
+/* project sub-bullets: level 2 and 3 use a real en dash marker so it stays in the extracted text */
+.rs1-bullets .rs1-sub{margin:3px 0 0;padding:0 0 0 17px;list-style:disc}
+.rs1-bullets .rs1-sub li{margin:0 0 2px}
+.rs1-bullets .rs1-sub li::marker{content:"\2013\00a0\00a0";color:var(--accent)}
+.rs1-bullets .rs1-sub3{margin-top:2px}
+.rs1-edu-note{font-style:italic}
+
+/* Skills and languages: one labelled line each, plain paragraphs */
+.rs1-line-item{margin:0 0 var(--s1-item-gap);break-inside:avoid}
+.rs1-line-item:last-child{margin-bottom:0}
+.rs1-line-item b{color:var(--text-heading);font-weight:700}
+
+:root{--s1-pad-x:46px;--s1-body:13px;--s1-lh:1.55;--s1-org:12px;--s1-date:11.5px;--s1-title:14.5px;--s1-h:17px;--s1-role:15px;--s1-contact:12.5px;
+      --s1-sec-gap:28px;--s1-h-gap:12px;--s1-entry-gap:23px;--s1-li-gap:5px;--s1-item-gap:6px}

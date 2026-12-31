@@ -1,0 +1,23 @@
+/* Cover letter: one A4 page, dark contact column on the left, letter text on the right. Uses tokens.css. */
+@page{size:A4;margin:0}
+html,body{margin:0;background:#fff}
+.lt-page,.lt-side,.lt-main{box-sizing:border-box}
+.lt-page,.lt-page *{font-variant-ligatures:none}
+.lt-page{width:var(--page-w);height:var(--page-h);display:grid;grid-template-columns:var(--sidebar-w) 1fr;background:var(--surface-page);color:var(--text-body);font-family:var(--font-body);overflow:hidden;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.lt-side{background:var(--surface-sidebar);color:var(--text-on-sidebar);padding:var(--side-pad-t) var(--side-pad-r) 0 var(--side-pad-l)}
+.lt-side-sec + .lt-side-sec{margin-top:var(--side-sec-gap)}
+.lt-side-h{margin:0 0 var(--side-h-gap);padding-bottom:var(--side-h-pad);border-bottom:var(--rule-w) solid var(--rule-on-sidebar)}
+.lt-item + .lt-item{margin-top:var(--side-item-gap)}
+.lt-label{display:block;color:var(--accent-soft);text-transform:uppercase}
+.lt-item div{color:var(--text-on-sidebar);overflow-wrap:anywhere}
+.lt-main{padding:var(--main-pad-t) 44px 0 var(--main-pad-l)}
+.lt-name{margin:0;color:var(--text-heading)}
+.lt-name::after{content:"";display:block;width:var(--name-bar-w);height:var(--name-bar-h);margin-top:var(--name-bar-gap);background:var(--accent)}
+.lt-role{margin:var(--role-gap) 0 0;color:var(--text-muted)}
+.lt-sub{margin:30px 0 0;font-family:var(--font-display);font-size:11px;line-height:16px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}
+.lt-body{margin:16px 0 0;font-size:14.5px;line-height:1.8;color:var(--text-body)}
+.lt-body p{margin:0 0 20px}
+.lt-body .lt-greet{margin:0 0 17px;font-weight:600;color:var(--text-heading)}
+.lt-close{margin-top:26px}
+.lt-close p{margin:0}
+.lt-close .lt-sign{margin-top:14px;font-family:var(--font-display);font-size:15px;font-weight:700;color:var(--text-heading)}

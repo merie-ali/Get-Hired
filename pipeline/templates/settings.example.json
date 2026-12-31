@@ -1,0 +1,35 @@
+{
+  "language": "English",
+  "timezone": "Europe/London",
+  "contact": {
+    "name": "Jane Doe",
+    "email": "jane.doe@example.com",
+    "phone": "+00 700 000 000",
+    "location": "Sample City, Country",
+    "links": ["github.com/janedoe-example"]
+  },
+  "sheet_url": "https://docs.google.com/spreadsheets/d/<SHEET_ID>/edit",
+  "drive_folder_url": "",
+  "python": "my-data/.venv/bin/python",
+  "browser": "",
+  "search": {
+    "titles": ["Technical Writer"],
+    "places": [
+      {"place": "anywhere", "modes": ["remote"]},
+      {"place": "Sample City", "modes": ["remote", "hybrid", "on-site"]}
+    ],
+    "ad_languages": ["English"],
+    "exclude": ["unpaid internships"],
+    "sites": [],
+    "save_ad_from_match": 60
+  },
+  "cv": {
+    "design": "default",
+    "never_claim": [],
+    "confidential_names": []
+  },
+  "automation": {
+    "scheduled_search": false,
+    "email_status_check": false
+  }
+}

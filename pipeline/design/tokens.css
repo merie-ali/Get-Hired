@@ -1,0 +1,24 @@
+/* Design tokens: fonts, colors, spacing and type styles. Edit the :root values to change the look. */
+@font-face{font-family:"Montserrat";src:url("fonts/Montserrat-SemiBold.woff2") format("woff2");font-weight:600;font-style:normal;font-display:block}
+@font-face{font-family:"Montserrat";src:url("fonts/Montserrat-Bold.woff2") format("woff2");font-weight:700;font-style:normal;font-display:block}
+@font-face{font-family:"Montserrat";src:url("fonts/Montserrat-ExtraBold.woff2") format("woff2");font-weight:800;font-style:normal;font-display:block}
+@font-face{font-family:"Open Sans";src:url("fonts/OpenSans-Regular.woff2") format("woff2");font-weight:400;font-style:normal;font-display:block}
+@font-face{font-family:"Open Sans";src:url("fonts/OpenSans-Italic.woff2") format("woff2");font-weight:400;font-style:italic;font-display:block}
+@font-face{font-family:"Open Sans";src:url("fonts/OpenSans-SemiBold.woff2") format("woff2");font-weight:600;font-style:normal;font-display:block}
+@font-face{font-family:"Open Sans";src:url("fonts/OpenSans-Bold.woff2") format("woff2");font-weight:700;font-style:normal;font-display:block}
+:root{--navy-700:#323b4c;--copper-500:#d18c5c;--copper-300:#e3b08c;--ink-800:#414042;--gray-600:#737373;--gray-500:#7f7f7f;--gray-200:#d9d9d9;--white:#ffffff;--surface-page:var(--white);--surface-sidebar:var(--navy-700);--surface-photo:var(--gray-500);--text-heading:var(--navy-700);--text-body:var(--ink-800);--text-muted:var(--gray-600);--text-on-sidebar:var(--white);--accent:var(--copper-500);--accent-soft:var(--copper-300);--rule:var(--gray-200);--rule-on-sidebar:rgba(255, 255, 255, 0.35);--font-display:"Montserrat", system-ui, sans-serif;--font-body:"Open Sans", system-ui, sans-serif;--page-w:794px;--page-h:1123px;--sidebar-w:250px;--side-pad-l:30px;--side-pad-r:26px;--side-pad-t:30px;--main-pad-l:32px;--main-pad-r:34px;--main-pad-t:40px;--photo-size:120px;--photo-gap:4px;--photo-ring:4px;--rule-w:1px;--name-bar-w:48px;--name-bar-h:4px;--entry-date-w:64px;--entry-dot:9px;--entry-dot-gap:9px;--entry-gap:28px;--bullet-dot:4px;--bullet-indent:14px;--side-photo-gap:19px;--side-sec-gap:20px;--side-h-gap:11px;--side-h-pad:8px;--side-item-gap:8px;--name-bar-gap:12px;--role-gap:8px;--sec-gap:19.5px;--h-gap:12px;--h-pad:7px;--entry-space:10.6px;--dot-top:5px;--bullets-gap:4.5px;--bullet-top:5px;--title-gap:3px;--title-space:2px;--side-edu-gap:10.5px;--degree-gap:1.5px;--bullet-space:2px;--list-tail:2px;--side-lang-gap:4px;--radius-photo:50%;--radius-none:0;}
+.rs-name{font-family:var(--font-display);font-size:46px;line-height:45px;font-weight:800}
+.rs-role{font-family:var(--font-display);font-size:14px;line-height:20px;font-weight:600}
+.rs-h{font-family:var(--font-display);font-size:17px;line-height:21px;font-weight:700}
+.rs-side-h{font-family:var(--font-display);font-size:17px;line-height:21px;font-weight:700}
+.rs-item-title{font-family:var(--font-display);font-size:12.5px;line-height:1.2;font-weight:700}
+.rs-item-title-sm{font-family:var(--font-display);font-size:12px;line-height:1.2;font-weight:700}
+.rs-summary{font-family:var(--font-body);font-size:10.5px;line-height:1.6;font-weight:400}
+.rs-body{font-family:var(--font-body);font-size:10px;line-height:1.5;font-weight:400}
+.rs-date{font-family:var(--font-body);font-size:9.5px;line-height:1.4;font-weight:600}
+.rs-org{font-family:var(--font-body);font-size:10px;line-height:1.5;font-weight:600}
+.rs-side-contact{font-family:var(--font-body);font-size:11px;line-height:1.4;font-weight:400}
+.rs-side-text{font-family:var(--font-body);font-size:10.5px;line-height:1.4;font-weight:400}
+.rs-side-note{font-family:var(--font-body);font-size:10.5px;line-height:1.4;font-weight:400;font-style:italic}
+.rs-edu-date{font-family:var(--font-body);font-size:9.5px;line-height:1.5;font-weight:700}
+.rs-label{font-family:var(--font-body);font-size:9px;line-height:1.5;font-weight:700;letter-spacing:0.12em}

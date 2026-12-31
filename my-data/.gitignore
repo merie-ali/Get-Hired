@@ -1,0 +1,3 @@
+# Everything personal lives in this folder. Git ignores all of it.
+*
+!.gitignore
